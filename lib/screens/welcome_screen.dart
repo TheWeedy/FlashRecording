@@ -15,7 +15,7 @@ class WelcomeScreen extends StatelessWidget {
     final l10n = context.l10n;
     return Scaffold(
       body: ColoredBox(
-        color: AppTheme.background,
+        color: AppTheme.resolve(context, AppTheme.background),
         child: SafeArea(
           child: SingleChildScrollView(
             child: Column(
@@ -31,7 +31,7 @@ class WelcomeScreen extends StatelessWidget {
                           width: 54,
                           height: 54,
                           decoration: BoxDecoration(
-                            color: AppTheme.primary,
+                            color: AppTheme.resolve(context, AppTheme.primary),
                             borderRadius: BorderRadius.circular(15),
                             boxShadow: AppTheme.cardShadow,
                           ),
@@ -49,7 +49,7 @@ class WelcomeScreen extends StatelessWidget {
                           l10n.welcomeTitle,
                           style: textTheme.headlineMedium?.copyWith(
                             fontWeight: FontWeight.w900,
-                            color: AppTheme.ink,
+                            color: AppTheme.resolve(context, AppTheme.ink),
                             height: 1.02,
                           ),
                         ),
@@ -61,7 +61,7 @@ class WelcomeScreen extends StatelessWidget {
                           l10n.welcomeSubtitle,
                           style: textTheme.bodyLarge?.copyWith(
                             height: 1.42,
-                            color: AppTheme.muted,
+                            color: AppTheme.resolve(context, AppTheme.muted),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -154,10 +154,14 @@ class _WelcomePoint extends StatelessWidget {
           width: 34,
           height: 34,
           decoration: BoxDecoration(
-            color: AppTheme.primarySoft,
+            color: AppTheme.resolve(context, AppTheme.primarySoft),
             borderRadius: BorderRadius.circular(9),
           ),
-          child: Icon(icon, color: AppTheme.primary, size: 18),
+          child: Icon(
+            icon,
+            color: AppTheme.resolve(context, AppTheme.primary),
+            size: 18,
+          ),
         ),
         const SizedBox(width: 10),
         Expanded(
@@ -166,19 +170,19 @@ class _WelcomePoint extends StatelessWidget {
             children: [
               Text(
                 title,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
-                  color: AppTheme.ink,
+                  color: AppTheme.resolve(context, AppTheme.ink),
                 ),
               ),
               const SizedBox(height: 3),
               Text(
                 description,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
                   height: 1.36,
-                  color: AppTheme.muted,
+                  color: AppTheme.resolve(context, AppTheme.muted),
                   fontWeight: FontWeight.w500,
                 ),
               ),

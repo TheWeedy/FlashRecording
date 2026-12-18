@@ -1,7 +1,10 @@
+import '../utils/record_day.dart';
+import '../widgets/miuix_controls.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:fl_chart/fl_chart.dart';
+import '../widgets/drafting_ring.dart';
+import '../widgets/schedule_timeline.dart';
 import 'package:flutter/material.dart';
 
 import '../models/time_event.dart';
@@ -19,10 +22,12 @@ enum StatisticsViewMode { day, week }
 class StatisticsScreen extends StatefulWidget {
   const StatisticsScreen({
     super.key,
+    this.active = true,
     required this.events,
     required this.onRefresh,
   });
 
+  final bool active;
   final List<TimeEvent> events;
   final Future<void> Function() onRefresh;
 
@@ -31,8 +36,6 @@ class StatisticsScreen extends StatefulWidget {
 }
 
 class _StatisticsScreenState extends State<StatisticsScreen> {
-  static const double _hourRowHeight = 52;
-
   final AiService _aiService = AiService();
   late DateTime _selectedDate;
   StatisticsViewMode _viewMode = StatisticsViewMode.day;
@@ -43,6 +46,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   StatisticsViewMode? _statsViewMode;
   DateTime? _statsSelectedDate;
   EventLookups? _statsLookupsSource;
+  bool _pickedDate = false;
   bool _isAiLoading = false;
   String? _aiInsight;
 
@@ -50,8 +54,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   void initState() {
     super.initState();
     _selectedDate = widget.events.isEmpty
-        ? DateTime.now()
-        : widget.events.first.addedAt;
+        ? RecordDay.today
+        : RecordDay.of(widget.events.first.addedAt);
     _loadTodoColors();
   }
 
@@ -66,6 +70,12 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    RecordDay.watch(context);
+    if (!_pickedDate) {
+      _selectedDate = widget.events.isEmpty
+          ? RecordDay.today
+          : RecordDay.of(widget.events.first.addedAt);
+    }
     _clearStatsCache();
   }
 
@@ -91,6 +101,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     }
 
     setState(() {
+      _pickedDate = true;
       _selectedDate = picked;
       _touchedPieIndex = -1;
       _aiInsight = null;
@@ -144,7 +155,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     if (_viewMode == StatisticsViewMode.day) {
       final day = _dateOnly(_selectedDate);
       return widget.events
-          .where((event) => _isSameDay(event.addedAt, day))
+          .where((event) => _isSameDay(RecordDay.of(event.addedAt), day))
           .toList()
         ..sort((a, b) => a.addedAt.compareTo(b.addedAt));
     }
@@ -152,7 +163,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     final start = _startOfSelectedWeek;
     final end = start.add(const Duration(days: 7));
     return widget.events.where((event) {
-      final timestamp = event.addedAt;
+      final timestamp = RecordDay.of(event.addedAt);
       return !timestamp.isBefore(start) && timestamp.isBefore(end);
     }).toList()..sort((a, b) => a.addedAt.compareTo(b.addedAt));
   }
@@ -301,7 +312,7 @@ $eventLines
             label: context.l10n.entriesMetric,
             value: '${_filteredEvents.length}',
             icon: Icons.numbers,
-            accent: AppTheme.primary,
+            accent: AppTheme.resolve(context, AppTheme.primary),
           ),
         ),
         const SizedBox(width: 10),
@@ -310,7 +321,7 @@ $eventLines
             label: context.l10n.trackedTime,
             value: _formatCompactDuration(_totalMinutes),
             icon: Icons.timelapse,
-            accent: AppTheme.steel,
+            accent: AppTheme.resolve(context, AppTheme.steel),
           ),
         ),
       ],
@@ -362,10 +373,10 @@ $eventLines
       children: [
         Text(
           context.l10n.tagShare,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w700,
-            color: AppTheme.ink,
+            color: AppTheme.resolve(context, AppTheme.ink),
           ),
         ),
         const SizedBox(height: 12),
@@ -377,38 +388,18 @@ $eventLines
               children: [
                 Padding(
                   padding: const EdgeInsets.all(8),
-                  child: PieChart(
-                    PieChartData(
-                      startDegreeOffset: -90,
-                      pieTouchData: PieTouchData(
-                        touchCallback: (_, response) {
-                          final nextIndex =
-                              response?.touchedSection?.touchedSectionIndex ??
-                              -1;
-                          if (nextIndex == _touchedPieIndex) {
-                            return;
-                          }
-                          setState(() {
-                            _touchedPieIndex = nextIndex;
-                          });
-                        },
-                      ),
-                      sectionsSpace: 2,
-                      centerSpaceRadius: 50,
-                      centerSpaceColor: AppTheme.surface,
-                      sections: [
-                        for (var i = 0; i < entries.length; i++)
-                          PieChartSectionData(
-                            color: entries[i].color.withValues(
-                              alpha: _touchedPieIndex == i ? 1 : 0.9,
-                            ),
-                            value: displayValues[i],
-                            radius: _touchedPieIndex == i ? 58.0 : 54.0,
-                            title: '',
-                          ),
-                      ],
-                    ),
-                  ),
+                  child: widget.active
+                      ? DraftingRing(
+                          weights: percentages,
+                          colors: [for (final e in entries) e.color],
+                          selected: _touchedPieIndex,
+                          onPick: (i) {
+                            if (i != _touchedPieIndex) {
+                              setState(() => _touchedPieIndex = i);
+                            }
+                          },
+                        )
+                      : const SizedBox.shrink(),
                 ),
                 IgnorePointer(
                   child: Container(
@@ -416,14 +407,17 @@ $eventLines
                     height: 86,
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: AppTheme.surface,
+                      color: AppTheme.resolve(context, AppTheme.surface),
                       borderRadius: BorderRadius.circular(AppTheme.radiusPill),
                       border: Border.all(
                         color: centerEntry.color.withValues(alpha: 0.18),
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: AppTheme.ink.withValues(alpha: 0.045),
+                          color: AppTheme.resolve(
+                            context,
+                            AppTheme.ink,
+                          ).withValues(alpha: 0.045),
                           blurRadius: 18,
                           offset: const Offset(0, 8),
                         ),
@@ -439,9 +433,12 @@ $eventLines
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: AppTheme.operationText(
-                              const TextStyle(
-                                color: AppTheme.muted,
-                                fontSize: 11,
+                              TextStyle(
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.muted,
+                                ),
+                                fontSize: 13,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -489,7 +486,7 @@ $eventLines
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: touchedEntry.color.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+              borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
             ),
             child: Text(
               '${context.l10n.tagStatLine(touchedEntry.label, touchedEntry.count, _formatDuration(touchedEntry.minutes))} · ${centerPercent.toStringAsFixed(0)}%',
@@ -499,8 +496,7 @@ $eventLines
       ],
     );
     final panel = AppPanel(
-      borderColor: Colors.transparent,
-      child: content,
+      child: SizedBox(width: double.infinity, child: content),
     );
 
     return FadeSlideIn(
@@ -537,30 +533,23 @@ $eventLines
               _viewMode == StatisticsViewMode.day
                   ? context.l10n.dailyTimeline
                   : context.l10n.weeklyTimeline,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w700,
-                color: AppTheme.ink,
+                color: AppTheme.resolve(context, AppTheme.ink),
               ),
             ),
             const SizedBox(height: 14),
-            _viewMode == StatisticsViewMode.day
-                ? _DayTimeline(
-                    date: _selectedDate,
-                    events: _filteredEvents,
-                    hourRowHeight: _hourRowHeight,
-                    formatDuration: _formatDuration,
-                    colorForEvent: _colorForEvent,
-                    tagForEvent: _tagForEvent,
-                  )
-                : _WeekTimeline(
-                    weekStart: _startOfSelectedWeek,
-                    events: _filteredEvents,
-                    hourRowHeight: _hourRowHeight,
-                    formatDuration: _formatDuration,
-                    colorForEvent: _colorForEvent,
-                    tagForEvent: _tagForEvent,
-                  ),
+            ScheduleTimeline(
+              events: _filteredEvents,
+              week: _viewMode == StatisticsViewMode.week,
+              date: _viewMode == StatisticsViewMode.week
+                  ? _startOfSelectedWeek
+                  : _selectedDate,
+              tag: _tagForEvent,
+              color: _colorForEvent,
+              duration: _formatDuration,
+            ),
           ],
         ),
       ),
@@ -571,17 +560,20 @@ $eventLines
     return FadeSlideIn(
       delay: const Duration(milliseconds: 120),
       child: AppPanel(
-        color: AppTheme.raisedSurface,
-        borderColor: AppTheme.sunshine.withValues(alpha: 0.35),
+        color: AppTheme.resolve(context, AppTheme.raisedSurface),
+        borderColor: AppTheme.resolve(
+          context,
+          AppTheme.sunshine,
+        ).withValues(alpha: 0.35),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const FlatIllustrationBadge(
+                FlatIllustrationBadge(
                   icon: Icons.psychology_outlined,
-                  color: AppTheme.warning,
+                  color: AppTheme.resolve(context, AppTheme.warning),
                   size: 48,
                 ),
                 const SizedBox(width: 12),
@@ -593,7 +585,7 @@ $eventLines
                         context.l10n.aiScheduleInsight,
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(
-                              color: AppTheme.ink,
+                              color: AppTheme.resolve(context, AppTheme.ink),
                               fontWeight: FontWeight.w900,
                               height: 1.16,
                             ),
@@ -602,7 +594,7 @@ $eventLines
                       Text(
                         context.l10n.aiInsightBody,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           height: 1.35,
                           fontWeight: FontWeight.w600,
                         ),
@@ -640,7 +632,7 @@ $eventLines
   }
 
   Widget _buildModeControls() {
-    return SegmentedButton<StatisticsViewMode>(
+    return MiuixSegments<StatisticsViewMode>(
       segments: [
         ButtonSegment(
           value: StatisticsViewMode.day,
@@ -791,13 +783,12 @@ $eventLines
                                       ],
                                     ),
                                   ),
-                                  SliverFillRemaining(
-                                    hasScrollBody: true,
+                                  SliverToBoxAdapter(
                                     child: Padding(
                                       padding: const EdgeInsets.only(
                                         bottom: 24,
                                       ),
-                                      child: Center(child: _buildPieChart()),
+                                      child: _buildPieChart(),
                                     ),
                                   ),
                                 ],
@@ -888,350 +879,6 @@ class _LegendChip extends StatelessWidget {
     return AppChip(
       label: '${entry.label} ${percent.toStringAsFixed(0)}%',
       color: entry.color,
-    );
-  }
-}
-
-class _DayTimeline extends StatelessWidget {
-  const _DayTimeline({
-    required this.date,
-    required this.events,
-    required this.hourRowHeight,
-    required this.formatDuration,
-    required this.colorForEvent,
-    required this.tagForEvent,
-  });
-
-  final DateTime date;
-  final List<TimeEvent> events;
-  final double hourRowHeight;
-  final String Function(int minutes) formatDuration;
-  final Color Function(TimeEvent event) colorForEvent;
-  final String Function(TimeEvent event) tagForEvent;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final scaleWidth = constraints.maxWidth * 0.28;
-        final timelineHeight = hourRowHeight * 24;
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _monthDay(date),
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.ink,
-              ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: timelineHeight,
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: scaleWidth,
-                    child: _TimeScale(hourRowHeight: hourRowHeight),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _TimelineColumn(
-                      events: events,
-                      colorForEvent: colorForEvent,
-                      tagForEvent: tagForEvent,
-                      formatDuration: formatDuration,
-                      hourRowHeight: hourRowHeight,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  String _monthDay(DateTime date) {
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return '${months[date.month - 1]} ${date.day}';
-  }
-}
-
-class _WeekTimeline extends StatelessWidget {
-  const _WeekTimeline({
-    required this.weekStart,
-    required this.events,
-    required this.hourRowHeight,
-    required this.formatDuration,
-    required this.colorForEvent,
-    required this.tagForEvent,
-  });
-
-  final DateTime weekStart;
-  final List<TimeEvent> events;
-  final double hourRowHeight;
-  final String Function(int minutes) formatDuration;
-  final Color Function(TimeEvent event) colorForEvent;
-  final String Function(TimeEvent event) tagForEvent;
-
-  @override
-  Widget build(BuildContext context) {
-    final days = List.generate(
-      7,
-      (index) => weekStart.add(Duration(days: index)),
-    );
-    const weekdayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final scaleWidth = constraints.maxWidth * 0.28;
-        final timelineHeight = hourRowHeight * 24;
-
-        return Column(
-          children: [
-            Row(
-              children: [
-                SizedBox(width: scaleWidth),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < days.length; i++)
-                        Expanded(
-                          child: Center(
-                            child: Text(
-                              weekdayLabels[i],
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.muted,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: timelineHeight,
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: scaleWidth,
-                    child: _TimeScale(hourRowHeight: hourRowHeight),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        for (final day in days)
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 2,
-                              ),
-                              child: _TimelineColumn(
-                                events: events.where((event) {
-                                  return event.addedAt.year == day.year &&
-                                      event.addedAt.month == day.month &&
-                                      event.addedAt.day == day.day;
-                                }).toList(),
-                                colorForEvent: colorForEvent,
-                                tagForEvent: tagForEvent,
-                                formatDuration: formatDuration,
-                                hourRowHeight: hourRowHeight,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _TimeScale extends StatelessWidget {
-  const _TimeScale({required this.hourRowHeight});
-
-  final double hourRowHeight;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        for (int hour = 0; hour < 24; hour++)
-          SizedBox(
-            height: hourRowHeight,
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Text(
-                '${hour.toString().padLeft(2, '0')}:00',
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  height: 1,
-                  color: AppTheme.muted,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _TimelineColumn extends StatelessWidget {
-  const _TimelineColumn({
-    required this.events,
-    required this.colorForEvent,
-    required this.tagForEvent,
-    required this.formatDuration,
-    required this.hourRowHeight,
-  });
-
-  final List<TimeEvent> events;
-  final Color Function(TimeEvent event) colorForEvent;
-  final String Function(TimeEvent event) tagForEvent;
-  final String Function(int minutes) formatDuration;
-  final double hourRowHeight;
-
-  @override
-  Widget build(BuildContext context) {
-    final totalHeight = hourRowHeight * 24;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.raisedSurface,
-        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Stack(
-        clipBehavior: Clip.hardEdge,
-        children: [
-          Positioned.fill(
-            child: Column(
-              children: [
-                for (int i = 0; i < 24; i++)
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          top: BorderSide(
-                            color: i == 0
-                                ? Colors.transparent
-                                : AppTheme.border.withValues(alpha: 0.55),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          for (final event in events)
-            _buildEventOverlay(context, event: event, totalHeight: totalHeight),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEventOverlay(
-    BuildContext context, {
-    required TimeEvent event,
-    required double totalHeight,
-  }) {
-    final timestamp = event.addedAt;
-    final minuteOfDay = timestamp.hour * 60 + timestamp.minute;
-    final top = (minuteOfDay / (24 * 60)) * totalHeight;
-    final label = tagForEvent(event);
-    final fillColor = colorForEvent(event).withValues(alpha: 0.18);
-    final borderColor = colorForEvent(event);
-
-    if (event.recordMode == EventRecordMode.count) {
-      return Positioned(
-        top: top.clamp(0.0, totalHeight - 18),
-        left: 10,
-        right: 10,
-        child: Tooltip(
-          message:
-              '$label\n${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')} · 1 time',
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: borderColor,
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 2),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final startMinutes = minuteOfDay - event.totalMinutes;
-    final startTop = (startMinutes / (24 * 60)) * totalHeight;
-    final height = math.max(
-      (event.totalMinutes / (24 * 60)) * totalHeight,
-      26.0,
-    );
-
-    return Positioned(
-      top: startTop.clamp(0.0, totalHeight - height),
-      left: 8,
-      right: 8,
-      child: Tooltip(
-        message: '$label\n${formatDuration(event.totalMinutes)}',
-        child: Container(
-          height: height,
-          decoration: BoxDecoration(
-            color: fillColor,
-            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-            border: Border.all(color: borderColor, width: 1.5),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          alignment: Alignment.topLeft,
-          child: Text(
-            label,
-            maxLines: height > 40 ? 2 : 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: AppTheme.ink,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              height: 1,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

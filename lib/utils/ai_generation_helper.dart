@@ -18,12 +18,12 @@ class AiGenerationHelper {
         systemPrompt: systemPrompt,
         userPrompt: userPrompt,
       );
-      if (!mounted) {
+      if (!mounted || !context.mounted) {
         return null;
       }
       return result;
     } on AiServiceException catch (error) {
-      if (!mounted) {
+      if (!mounted || !context.mounted) {
         return null;
       }
       final messenger = ScaffoldMessenger.of(context);
@@ -31,7 +31,7 @@ class AiGenerationHelper {
       messenger.showSnackBar(SnackBar(content: Text(message)));
       return null;
     } finally {
-      if (mounted) {
+      if (mounted && context.mounted) {
         setLoading(false);
       }
     }

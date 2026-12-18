@@ -1,3 +1,4 @@
+import '../features/planner/widget_bridge.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,8 +8,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'package:flutter/foundation.dart';
+import '../features/planner/planner_schema.dart';
+import '../features/planner/planner_entry.dart';
+import '../features/planner/planner_reminders.dart';
 import 'deleted_record_service.dart';
 import 'local_database.dart';
+import 'note_media.dart';
 import 'pocketbase_auth_service.dart';
 import 'sync_settings_service.dart';
 
@@ -26,6 +32,7 @@ class CloudSyncService {
 
   static final CloudSyncService instance = CloudSyncService._();
 
+  final plannerRevision = ValueNotifier<int>(0);
   static const _collection = 'sync_records';
   static const _legacySnapshotEntityType = 'app_state';
   static const _legacySnapshotLocalId = 'full_snapshot';
@@ -40,6 +47,16 @@ class CloudSyncService {
   static const _maxPushBatchSize = 40;
 
   static const _entityTables = <String, _TableSpec>{
+    planDefinitions: _TableSpec(
+      table: 'plan_definitions',
+      timestampColumn: 'updated_at',
+      orderBy: 'id',
+    ),
+    planCheckins: _TableSpec(
+      table: 'plan_checkins',
+      timestampColumn: 'updated_at',
+      orderBy: 'id',
+    ),
     _timeEvent: _TableSpec(
       table: 'time_events',
       timestampColumn: 'updated_at',
@@ -92,6 +109,15 @@ class CloudSyncService {
       return;
     }
 
+    // Passive navigation should not enqueue a trailing full sync.
+    final last = _lastAttemptAt;
+    if (!force &&
+        !throwOnError &&
+        last != null &&
+        !_forceNextSync &&
+        DateTime.now().difference(last) < _minimumSyncInterval) {
+      return;
+    }
     _pendingSync = true;
     _forceNextSync = _forceNextSync || force;
     _debounceTimer?.cancel();
@@ -119,7 +145,10 @@ class CloudSyncService {
         return;
       }
 
-      final pb = await _authService.createClient(settings.serverUrl);
+      final pb = await _authService.createClient(
+        settings.serverUrl,
+        username: settings.username,
+      );
       final remote = await _findRemoteRecord(pb, session.userId!, local);
       if (remote == null ||
           local.changedAt.isAfter(remote.changedAt) ||
@@ -214,56 +243,11 @@ class CloudSyncService {
         return true;
       }
 
-      final pb = await _authService.createClient(settings.serverUrl);
-      final localRecords = await _loadLocalRecords();
-      final remoteRecords = await _loadRemoteRecords(pb, session.userId!);
-      final keys = <String>{...localRecords.keys, ...remoteRecords.keys};
-      final recordsToPush = <_PushJob>[];
-      var changedLocal = false;
-
-      for (final key in keys) {
-        final local = localRecords[key];
-        final remote = remoteRecords[key];
-        if (local == null && remote == null) {
-          continue;
-        }
-
-        if (remote == null) {
-          recordsToPush.add(_PushJob(local!));
-          continue;
-        }
-
-        if (local == null) {
-          await _applyRemoteRecord(remote);
-          changedLocal = true;
-          continue;
-        }
-
-        final localChangedAt = local.changedAt;
-        final remoteChangedAt = remote.changedAt;
-        if (localChangedAt.isAfter(remoteChangedAt)) {
-          recordsToPush.add(_PushJob(local, remote: remote));
-        } else if (remoteChangedAt.isAfter(localChangedAt)) {
-          await _applyRemoteRecord(remote);
-          changedLocal = true;
-        } else if (!_recordsHaveSameContent(local, remote)) {
-          recordsToPush.add(_PushJob(local, remote: remote));
-        }
-      }
-
-      final changedRemote = recordsToPush.isNotEmpty;
-      if (changedRemote) {
-        await _pushRecords(pb, session.userId!, recordsToPush);
-      }
-
-      if (changedLocal) {
-        await _normalizeTodoSortOrder();
-      }
-      if (changedLocal ||
-          changedRemote ||
-          await _settingsService.isLocalDirty()) {
-        await _settingsService.clearLocalDirty();
-      }
+      final pb = await _authService.createClient(
+        settings.serverUrl,
+        username: settings.username,
+      );
+      await syncAccount(pb, session.userId!);
       return true;
     } on ClientException catch (error) {
       final mapped = _mapClientException(error);
@@ -284,10 +268,122 @@ class CloudSyncService {
     }
   }
 
+  Future<void> syncAccount(PocketBase pb, String userId) async {
+    final localRecords = await _loadLocalRecords();
+    final remoteRecords = await _loadRemoteRecords(pb, userId);
+    final affected = <String>{};
+    final keys = <String>{...localRecords.keys, ...remoteRecords.keys};
+    final recordsToPush = <_PushJob>[];
+    var changedLocal = false;
+
+    for (final key in keys) {
+      final local = localRecords[key];
+      final remote = remoteRecords[key];
+      if (remote != null && planKinds.contains(remote.entityType)) {
+        // A deleted plan is final. A check-in never recreates its parent.
+        if (remote.entityType == planDefinitions &&
+            local?.deletedAt != null &&
+            !remote.isDeleted) {
+          recordsToPush.add(_PushJob(local!, remote: remote));
+          continue;
+        }
+        if (remote.entityType == planDefinitions &&
+            remote.isDeleted &&
+            local?.deletedAt == null) {
+          await _applyRemoteRecord(remote);
+          affected.add(remote.localId);
+          changedLocal = true;
+          continue;
+        }
+      }
+      if (local == null && remote == null) {
+        continue;
+      }
+
+      if (remote == null) {
+        recordsToPush.add(_PushJob(local!));
+        continue;
+      }
+
+      if (local == null) {
+        await _applyRemoteRecord(remote);
+        if (planKinds.contains(remote.entityType)) {
+          affected.add(remote.localId.split(":").first);
+        }
+        changedLocal = true;
+        continue;
+      }
+
+      final localChangedAt = local.changedAt;
+      final remoteChangedAt = remote.changedAt;
+      if (localChangedAt.isAfter(remoteChangedAt)) {
+        recordsToPush.add(_PushJob(local, remote: remote));
+      } else if (remoteChangedAt.isAfter(localChangedAt)) {
+        await _applyRemoteRecord(remote);
+        if (planKinds.contains(remote.entityType)) {
+          affected.add(remote.localId.split(":").first);
+        }
+        changedLocal = true;
+      } else if (!_recordsHaveSameContent(local, remote)) {
+        if (planKinds.contains(remote.entityType) &&
+            _preferPlannerRemote(local, remote)) {
+          await _applyRemoteRecord(remote);
+          affected.add(remote.localId.split(':').first);
+          changedLocal = true;
+        } else {
+          recordsToPush.add(_PushJob(local, remote: remote));
+        }
+      }
+    }
+
+    if (affected.isNotEmpty) {
+      plannerRevision.value++;
+      await MatrixWidgetBridge.refresh();
+      if (Platform.isAndroid) {
+        final db = await LocalDatabase.instance.database,
+            entries = {for (final e in await PlanStore.load()) e.id: e};
+        for (final uid in affected) {
+          final keys = await db.query(
+            'plan_keys',
+            columns: ['id'],
+            where: 'plan_id=?',
+            whereArgs: [uid],
+          );
+          if (keys.isNotEmpty) {
+            final id = keys.single['id'] as int;
+            await PlanReminders.update(id, entries[id]);
+          }
+        }
+      }
+    }
+    final changedRemote = recordsToPush.isNotEmpty;
+    if (changedRemote) {
+      await _pushRecords(pb, userId, recordsToPush);
+    }
+
+    await NoteMedia.sync(pb, userId);
+    if (changedLocal) {
+      await _normalizeTodoSortOrder();
+    }
+    if (changedLocal ||
+        changedRemote ||
+        await _settingsService.isLocalDirty()) {
+      await _settingsService.clearLocalDirty();
+    }
+  }
+
   Future<Map<String, _SyncRecord>> _loadLocalRecords() async {
     final db = await LocalDatabase.instance.database;
     final records = <String, _SyncRecord>{};
 
+    final tags = <String, List<String>>{};
+    for (final row in await db.query(
+      'file_item_tags',
+      columns: ['file_item_id', 'tag_id'],
+      orderBy: 'tag_id ASC',
+    )) {
+      (tags[row['file_item_id'] as String] ??= []).add(row['tag_id'] as String);
+    }
     for (final entry in _entityTables.entries) {
       final rows = await db.query(
         entry.value.table,
@@ -299,7 +395,7 @@ class CloudSyncService {
           continue;
         }
         final payload = await _payloadForRow(
-          db: db,
+          tags: tags[id] ?? const [],
           entityType: entry.key,
           row: row,
         );
@@ -342,7 +438,7 @@ class CloudSyncService {
   }
 
   Future<Map<String, dynamic>> _payloadForRow({
-    required Database db,
+    required List<String> tags,
     required String entityType,
     required Map<String, Object?> row,
   }) async {
@@ -351,7 +447,7 @@ class CloudSyncService {
       final markdownContent = await _readFileItemMarkdownContent(row);
       payload['local_path'] = '';
       payload['markdown_path'] = '';
-      payload['tag_ids'] = await _loadFileItemTagIds(db, '${row['id']}');
+      payload['tag_ids'] = tags;
       payload['markdown_content'] = markdownContent;
     }
     return payload;
@@ -379,24 +475,16 @@ class CloudSyncService {
     return '';
   }
 
-  Future<List<String>> _loadFileItemTagIds(Database db, String itemId) async {
-    final rows = await db.query(
-      'file_item_tags',
-      columns: ['tag_id'],
-      where: 'file_item_id = ?',
-      whereArgs: [itemId],
-      orderBy: 'tag_id ASC',
-    );
-    return rows.map((row) => '${row['tag_id']}').toList();
-  }
-
   Future<Map<String, _RemoteSyncRecord>> _loadRemoteRecords(
     PocketBase pb,
     String userId,
   ) async {
     final rows = await pb
         .collection(_collection)
-        .getFullList(filter: 'owner = "$userId"', sort: 'entity_type,local_id');
+        .getFullList(
+          filter: 'owner = "$userId" && entity_type != "${NoteMedia.entity}"',
+          sort: 'entity_type,local_id',
+        );
     final records = <String, _RemoteSyncRecord>{};
     RecordModel? legacySnapshot;
 
@@ -582,6 +670,14 @@ class CloudSyncService {
         jsonEncode(_canonicalJson(remote.payload));
   }
 
+  bool _preferPlannerRemote(_SyncRecord local, _RemoteSyncRecord remote) {
+    if ((local.deletedAt != null) != remote.isDeleted) return remote.isDeleted;
+    return jsonEncode(
+          _canonicalJson(remote.payload),
+        ).compareTo(jsonEncode(_canonicalJson(local.payload))) >
+        0;
+  }
+
   Object? _canonicalJson(Object? value) {
     if (value is Map) {
       final keys = value.keys.map((key) => '$key').toList()..sort();
@@ -632,6 +728,33 @@ class CloudSyncService {
   Future<void> _applyRemoteRecord(_RemoteSyncRecord remote) async {
     final db = await LocalDatabase.instance.database;
     await db.transaction((txn) async {
+      // Re-read inside the write transaction: the user may have edited while
+      // the server snapshot was in flight.
+      if (planKinds.contains(remote.entityType)) {
+        final tomb = await txn.query(
+          'deleted_records',
+          where: 'record_key=?',
+          whereArgs: [remote.key],
+        );
+        final rows = await txn.query(
+          _entityTables[remote.entityType]!.table,
+          where: 'id=?',
+          whereArgs: [remote.localId],
+        );
+        if (tomb.isNotEmpty &&
+            !remote.isDeleted &&
+            remote.entityType == planDefinitions) {
+          return;
+        }
+        if (!(remote.entityType == planDefinitions && remote.isDeleted)) {
+          final at = tomb.isNotEmpty
+              ? _parseDate(tomb.single['deleted_at'])
+              : rows.isEmpty
+              ? null
+              : _parseDate(rows.single['updated_at']);
+          if (at != null && at.isAfter(remote.changedAt)) return;
+        }
+      }
       if (remote.isDeleted) {
         await _applyRemoteDelete(txn, remote);
       } else {
@@ -679,6 +802,16 @@ class CloudSyncService {
       return;
     }
     final payload = Map<String, dynamic>.from(remote.payload);
+    if (planKinds.contains(remote.entityType)) {
+      payload['id'] = remote.localId;
+      if (remote.entityType == planDefinitions) {
+        await txn.insert('plan_keys', {
+          'plan_id': remote.localId,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      } else if (remote.localId != '${payload["plan_id"]}:${payload["day"]}') {
+        throw const FormatException('打卡记录标识不匹配');
+      }
+    }
     final tagIds = payload.remove('tag_ids');
     final markdownContent = payload.remove('markdown_content');
     await DeletedRecordService().clearDeletion(

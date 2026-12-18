@@ -68,7 +68,6 @@ class TodoScreenState extends State<TodoScreen>
   void initState() {
     super.initState();
     _loadTodos();
-    unawaited(refreshFromCloud(force: false));
   }
 
   @override
@@ -132,7 +131,7 @@ class TodoScreenState extends State<TodoScreen>
                     Text(
                       l10n.createTaskTag,
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        color: AppTheme.ink,
+                        color: AppTheme.resolve(context, AppTheme.ink),
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -155,7 +154,10 @@ class TodoScreenState extends State<TodoScreen>
                               l10n.accentColor,
                               style: Theme.of(context).textTheme.labelLarge
                                   ?.copyWith(
-                                    color: AppTheme.muted,
+                                    color: AppTheme.resolve(
+                                      context,
+                                      AppTheme.muted,
+                                    ),
                                     fontWeight: FontWeight.w700,
                                   ),
                             ),
@@ -233,7 +235,7 @@ class TodoScreenState extends State<TodoScreen>
       builder: (dialogContext) {
         final l10n = dialogContext.l10n;
         final navigator = Navigator.of(dialogContext);
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(l10n.renameTaskTag),
           content: TextField(
             controller: titleController,
@@ -272,7 +274,7 @@ class TodoScreenState extends State<TodoScreen>
         final navigator = Navigator.of(dialogContext);
         return StatefulBuilder(
           builder: (context, setDialogState) {
-            return AlertDialog(
+            return MiuixPrompt(
               title: Text(l10n.changeColor(item.title)),
               content: Wrap(
                 spacing: 10,
@@ -343,7 +345,7 @@ class TodoScreenState extends State<TodoScreen>
       builder: (dialogContext) {
         final l10n = dialogContext.l10n;
         final navigator = Navigator.of(dialogContext);
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(l10n.notificationsOff),
           content: Text(l10n.notificationsOffMessage),
           actions: [
@@ -474,17 +476,20 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
     return FadeSlideIn(
       delay: const Duration(milliseconds: 80),
       child: AppPanel(
-        color: AppTheme.raisedSurface,
-        borderColor: AppTheme.sunshine.withValues(alpha: 0.35),
+        color: AppTheme.resolve(context, AppTheme.raisedSurface),
+        borderColor: AppTheme.resolve(
+          context,
+          AppTheme.sunshine,
+        ).withValues(alpha: 0.35),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const FlatIllustrationBadge(
+                FlatIllustrationBadge(
                   icon: Icons.route_outlined,
-                  color: AppTheme.warning,
+                  color: AppTheme.resolve(context, AppTheme.warning),
                   size: 48,
                 ),
                 const SizedBox(width: 12),
@@ -496,7 +501,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                         context.l10n.aiPlanning,
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(
-                              color: AppTheme.ink,
+                              color: AppTheme.resolve(context, AppTheme.ink),
                               fontWeight: FontWeight.w900,
                               height: 1.16,
                             ),
@@ -505,7 +510,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                       Text(
                         context.l10n.aiPlanningBody,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           height: 1.35,
                           fontWeight: FontWeight.w600,
                         ),
@@ -556,19 +561,19 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
             label: l10n.active,
             value: '${_activeTodos.length}',
             icon: Icons.layers_outlined,
-            accent: AppTheme.primary,
+            accent: AppTheme.resolve(context, AppTheme.primary),
           ),
           MetricTile(
             label: l10n.archived,
             value: '${_archivedTodos.length}',
             icon: Icons.inventory_2_outlined,
-            accent: AppTheme.copper,
+            accent: AppTheme.resolve(context, AppTheme.copper),
           ),
           MetricTile(
             label: l10n.trackedTime,
             value: _formatMinutes(totalMinutes),
             icon: Icons.timelapse,
-            accent: AppTheme.steel,
+            accent: AppTheme.resolve(context, AppTheme.steel),
           ),
         ];
         if (compact) {
@@ -760,7 +765,10 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                   decoration: BoxDecoration(
                     color: item.color,
                     borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                    border: Border.all(color: AppTheme.surface, width: 2),
+                    border: Border.all(
+                      color: AppTheme.resolve(context, AppTheme.surface),
+                      width: 2,
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: item.color.withValues(alpha: 0.24),
@@ -814,7 +822,10 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodyMedium
                               ?.copyWith(
-                                color: AppTheme.muted,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.muted,
+                                ),
                                 fontSize: compact ? 12 : null,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -832,7 +843,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           tooltip: context.l10n.sendReminder,
                           onPressed: () => _sendReminder(item),
                           icon: Icons.alarm_add_outlined,
-                          color: AppTheme.steel,
+                          color: AppTheme.resolve(context, AppTheme.steel),
                           compact: compact,
                         ),
                       if (!archived && !item.isSystem)
@@ -840,7 +851,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           tooltip: context.l10n.rename,
                           onPressed: () => _showEditTodoDialog(item),
                           icon: Icons.edit_outlined,
-                          color: AppTheme.primary,
+                          color: AppTheme.resolve(context, AppTheme.primary),
                           compact: compact,
                         ),
                       _buildTaskActionButton(
@@ -857,7 +868,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           tooltip: context.l10n.restore,
                           onPressed: () => _restoreTodo(item),
                           icon: Icons.unarchive_outlined,
-                          color: AppTheme.primary,
+                          color: AppTheme.resolve(context, AppTheme.primary),
                           compact: compact,
                         )
                       else if (!item.isSystem)
@@ -865,7 +876,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           tooltip: context.l10n.archive,
                           onPressed: () => _archiveTodo(item),
                           icon: Icons.archive_outlined,
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           compact: compact,
                         ),
                     ],
@@ -907,11 +918,11 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
         visualDensity: VisualDensity.compact,
         color: color,
         style: IconButton.styleFrom(
-          backgroundColor: AppTheme.raisedSurface,
-          disabledForegroundColor: AppTheme.faint,
+          backgroundColor: AppTheme.resolve(context, AppTheme.raisedSurface),
+          disabledForegroundColor: AppTheme.resolve(context, AppTheme.faint),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-            side: const BorderSide(color: AppTheme.border),
+            side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
           ),
         ),
       ),
@@ -937,7 +948,9 @@ class _ColorSwatch extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: AnimatedContainer(
-        duration: AppTheme.fast,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : AppTheme.fast,
         curve: AppTheme.motionCurve,
         width: 36,
         height: 36,
@@ -945,7 +958,9 @@ class _ColorSwatch extends StatelessWidget {
           color: color,
           shape: BoxShape.circle,
           border: Border.all(
-            color: selected ? AppTheme.ink : Colors.white,
+            color: selected
+                ? AppTheme.resolve(context, AppTheme.ink)
+                : Colors.white,
             width: selected ? 2.4 : 1.2,
           ),
           boxShadow: selected

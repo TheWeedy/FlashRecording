@@ -9,13 +9,59 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val photos by lazy { NotePhotos(this) }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == NotePhotos.REQUEST) photos.complete(resultCode, data)
+        else super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val state=getSharedPreferences("popup_changes",MODE_PRIVATE)
+        if(state.getBoolean("changed",false)) {
+            widgets?.invokeMethod("habitChanged",null)
+            state.edit().remove("changed").apply()
+        }
+    }
+    private var widgets: MethodChannel? = null
+    private var pendingWidgetAction: String? = null
+    private fun takeWidgetIntent(i:Intent?) {
+        if(i?.action != MatrixWidget.OPEN) return
+        pendingWidgetAction = i.getStringExtra("matrixAction")
+        i.removeExtra("matrixAction")
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        if(intent.action == MatrixWidget.OPEN) {
+            takeWidgetIntent(intent)
+            widgets?.invokeMethod("available",null)
+        }
+    }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        takeWidgetIntent(intent)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "recordmytime/notePhotos")
+            .setMethodCallHandler { call, reply ->
+                if (call.method == "pick") photos.pick(reply) else reply.notImplemented()
+            }
+        widgets = MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"recordmytime/matrixWidget").also { channel ->
+            channel.setMethodCallHandler { call,result ->
+                when(call.method){
+                    "consume" -> {result.success(pendingWidgetAction); pendingWidgetAction=null}
+                    "refresh" -> {MatrixWidget.render(this); result.success(null)}
+                    else -> result.notImplemented()
+                }
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.pyynb.edu.recordmytime/notification_settings",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "plannerAlarm" -> {
+                    try { result.success(PlannerAlarm.update(this,call.argument<Int>("id")!!,call.argument<String>("rule"))) } catch(e:Exception){result.error("alarm",e.message,null)}
+                }
                 "openNotificationSettings" -> {
                     openNotificationSettings()
                     result.success(null)

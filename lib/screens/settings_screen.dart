@@ -1,8 +1,10 @@
+import '../widgets/miuix_controls.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import '../app_info.dart';
+import '../features/planner/planner_reminders.dart';
 import '../models/ai_settings.dart';
 import '../models/sync_settings.dart';
 import '../theme/app_theme.dart';
@@ -16,14 +18,21 @@ import '../utils/sync_settings_service.dart';
 import '../widgets/app_components.dart';
 import '../widgets/responsive_scaffold.dart';
 
-class SettingsScreen extends StatefulWidget {
+class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
   @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
+  Widget build(BuildContext context) =>
+      const ScaffoldMessenger(child: _SettingsPage());
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsPage extends StatefulWidget {
+  const _SettingsPage();
+  @override
+  State<_SettingsPage> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<_SettingsPage> {
   final SyncSettingsService _settingsService = SyncSettingsService();
   final AiSettingsService _aiSettingsService = AiSettingsService();
   final AppPreferencesService _preferencesService =
@@ -147,6 +156,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _savePreferences(AppPreferences preferences) async {
+    final dayChanged = preferences.lateRollover != _preferences.lateRollover;
     await _preferencesService.save(preferences);
     if (!mounted) {
       return;
@@ -154,9 +164,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _preferences = preferences;
     });
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(context.l10n.preferencesSaved)));
+    if (dayChanged) {
+      try {
+        await PlanReminders.refreshHabitDays();
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('换日设置已保存，习惯提醒未刷新')));
+        }
+        return;
+      }
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 1),
+          content: Text(context.l10n.preferencesSaved),
+        ),
+      );
   }
 
   Future<void> _loginOrAskRegister() async {
@@ -183,7 +211,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final shouldRegister =
           await showDialog<bool>(
             context: context,
-            builder: (context) => AlertDialog(
+            builder: (context) => MiuixPrompt(
               title: Text(l10n.signInFailed),
               content: Text(l10n.signInFailedBody(settings.username.trim())),
               actions: [
@@ -257,7 +285,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _logout() async {
     final settings = _currentSettings;
     if (settings.serverUrl.trim().isNotEmpty) {
-      await _authService.logout(settings.serverUrl);
+      await _authService.logout(
+        settings.serverUrl,
+        username: settings.username,
+      );
     }
     if (!mounted) {
       return;
@@ -312,7 +343,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed =
         await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => MiuixPrompt(
             title: Text(context.l10n.importAllDataTitle),
             content: Text(context.l10n.importAllDataBody),
             actions: [
@@ -342,7 +373,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       await showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
+        builder: (context) => MiuixPrompt(
           title: Text(context.l10n.dataImported),
           content: Text(context.l10n.dataImportedBody),
           actions: [
@@ -401,7 +432,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Text(
                 body,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: AppTheme.muted,
+                  color: AppTheme.resolve(context, AppTheme.muted),
                   height: 1.35,
                 ),
               ),
@@ -409,6 +440,150 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _appearanceSwitch() => MiuixSwitchTile(
+    secondary: const Icon(Icons.dark_mode_outlined),
+    title: Text(context.l10n.ui('深色模式', 'Dark mode', 'ダークモード')),
+    value:
+        _preferences.darkMode ??
+        Theme.of(context).brightness == Brightness.dark,
+    onChanged: (value) =>
+        _savePreferences(_preferences.copyWith(darkMode: value)),
+  );
+  Widget _appearancePanel() => AppPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Text(
+            context.l10n.ui('界面与显示', 'Appearance', '外観'),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
+        ..._appearanceControls(),
+        ListTile(
+          title: Text(context.l10n.ui('卡片圆角', 'Card corners', 'カードの角丸')),
+          trailing: DropdownButton<int>(
+            value: _preferences.cardRadiusPercent,
+            items: [
+              for (var n = 0; n <= 100; n += 10)
+                DropdownMenuItem(value: n, child: Text('$n%')),
+            ],
+            onChanged: (n) {
+              if (n != null) {
+                _savePreferences(_preferences.copyWith(cardRadiusPercent: n));
+              }
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+  List<Widget> _appearanceControls() => [
+    _appearanceSwitch(),
+    MiuixSwitchTile(
+      secondary: const Icon(Icons.nights_stay_outlined),
+      title: Text(context.l10n.ui('凌晨 4 点换日', 'Start the day at 4 AM')),
+      subtitle: Text(
+        context.l10n.ui(
+          '开启后，00:00–03:59 计入前一天',
+          'Count entries before 04:00 toward the previous day',
+        ),
+      ),
+      value: _preferences.lateRollover,
+      onChanged: (v) =>
+          _savePreferences(_preferences.copyWith(lateRollover: v)),
+    ),
+    MiuixSwitchTile(
+      secondary: const Icon(Icons.motion_photos_off_outlined),
+      title: Text(context.l10n.ui('墨水屏 · 关闭界面动效', 'E-ink · reduce motion')),
+      value: _preferences.stillMode,
+      onChanged: (v) => _savePreferences(_preferences.copyWith(stillMode: v)),
+    ),
+    ListTile(
+      title: Text(context.l10n.ui('界面字号', 'Interface text size')),
+      trailing: DropdownButton<int>(
+        value: _preferences.uiPercent,
+        items: [
+          90,
+          100,
+          110,
+          120,
+          130,
+          140,
+        ].map((n) => DropdownMenuItem(value: n, child: Text('$n%'))).toList(),
+        onChanged: (v) {
+          if (v != null) {
+            _savePreferences(_preferences.copyWith(uiPercent: v));
+          }
+        },
+      ),
+    ),
+
+    _fontSizeSetting(),
+  ];
+  Widget _fontSizeSetting() {
+    final label = context.l10n.ui(
+      '笔记编辑字号',
+      'Note editor font size',
+      'ノート編集の文字サイズ',
+    );
+    return ListTile(
+      title: Text(label),
+      leading: const Icon(Icons.format_size),
+      trailing: Text('${_preferences.noteFontSize}'),
+      onTap: () async {
+        final key = GlobalKey<FormState>();
+        var input = '${_preferences.noteFontSize}';
+        final size = await showDialog<int>(
+          context: context,
+          builder: (dialog) {
+            void submit() {
+              if (key.currentState!.validate()) {
+                Navigator.of(dialog).pop(int.parse(input.trim()));
+              }
+            }
+
+            return MiuixPrompt(
+              title: Text(label),
+              content: Form(
+                key: key,
+                child: TextFormField(
+                  autofocus: true,
+                  initialValue: input,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(hintText: '10–48'),
+                  onChanged: (v) => input = v,
+                  onFieldSubmitted: (_) => submit(),
+                  validator: (v) {
+                    final n = int.tryParse(v?.trim() ?? '');
+                    return n == null || n < 10 || n > 48
+                        ? context.l10n.ui(
+                            '请输入 10–48 的整数',
+                            'Enter an integer from 10 to 48',
+                            '10〜48の整数を入力',
+                          )
+                        : null;
+                  },
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialog).pop(),
+                  child: Text(context.l10n.cancel),
+                ),
+                FilledButton(onPressed: submit, child: Text(context.l10n.save)),
+              ],
+            );
+          },
+        );
+        if (mounted && size != null) {
+          await _savePreferences(_preferences.copyWith(noteFontSize: size));
+        }
+      },
     );
   }
 
@@ -420,7 +595,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           _panelHeader(
             icon: Icons.inventory_2_outlined,
-            color: AppTheme.copper,
+            color: AppTheme.resolve(context, AppTheme.copper),
             title: context.l10n.localBackup,
             body: context.l10n.localBackupBody,
           ),
@@ -475,7 +650,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: isLoggedIn
                       ? Icons.cloud_done_outlined
                       : Icons.cloud_off_outlined,
-                  color: isLoggedIn ? AppTheme.primary : AppTheme.copper,
+                  color: isLoggedIn
+                      ? AppTheme.resolve(context, AppTheme.primary)
+                      : AppTheme.resolve(context, AppTheme.copper),
                   title: isLoggedIn
                       ? context.l10n.syncOnline
                       : context.l10n.syncNotConnected,
@@ -488,7 +665,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   AppChip(
                     icon: Icons.dns_outlined,
                     label: session!.serverUrl,
-                    color: AppTheme.steel,
+                    color: AppTheme.resolve(context, AppTheme.steel),
                   ),
                 ],
                 const SizedBox(height: AppTheme.space3),
@@ -571,12 +748,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 _panelHeader(
                   icon: Icons.tune_outlined,
-                  color: AppTheme.steel,
+                  color: AppTheme.resolve(context, AppTheme.steel),
                   title: context.l10n.interfaceLanguage,
                   body: context.l10n.interfaceLanguageBody,
                 ),
                 const SizedBox(height: AppTheme.space3),
-                SegmentedButton<InterfaceLanguageMode>(
+                MiuixSegments<InterfaceLanguageMode>(
                   segments: [
                     ButtonSegment(
                       value: InterfaceLanguageMode.chinese,
@@ -604,6 +781,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: AppTheme.space3),
+          _appearancePanel(),
+          const SizedBox(height: 12),
           _buildDataBackupPanel(),
         ],
       ),
@@ -616,7 +795,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 _panelHeader(
                   icon: Icons.auto_awesome_outlined,
-                  color: AppTheme.primary,
+                  color: AppTheme.resolve(context, AppTheme.primary),
                   title: context.l10n.aiService,
                   body: context.l10n.aiServiceBody,
                 ),
@@ -679,27 +858,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.info_outline,
-                    color: AppTheme.primary,
+                    color: AppTheme.resolve(context, AppTheme.primary),
                   ),
                   title: Text(context.l10n.version),
                   subtitle: const Text(appVersion),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.person_outline,
-                    color: AppTheme.primary,
+                    color: AppTheme.resolve(context, AppTheme.primary),
                   ),
                   title: Text(context.l10n.developer),
                   subtitle: const Text(appDeveloperName),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.code_outlined,
-                    color: AppTheme.primary,
+                    color: AppTheme.resolve(context, AppTheme.primary),
                   ),
                   title: Text(context.l10n.githubRepository),
                   subtitle: const Text(appGithubUrl),
@@ -755,8 +934,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               height: 44,
                               decoration: BoxDecoration(
                                 color: isLoggedIn
-                                    ? AppTheme.primarySoft
-                                    : AppTheme.copperSoft,
+                                    ? AppTheme.resolve(
+                                        context,
+                                        AppTheme.primarySoft,
+                                      )
+                                    : AppTheme.resolve(
+                                        context,
+                                        AppTheme.copperSoft,
+                                      ),
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Icon(
@@ -764,8 +949,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ? Icons.cloud_done_outlined
                                     : Icons.cloud_off_outlined,
                                 color: isLoggedIn
-                                    ? AppTheme.primary
-                                    : AppTheme.copper,
+                                    ? AppTheme.resolve(
+                                        context,
+                                        AppTheme.primary,
+                                      )
+                                    : AppTheme.resolve(
+                                        context,
+                                        AppTheme.copper,
+                                      ),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -793,7 +984,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         .textTheme
                                         .bodyMedium
                                         ?.copyWith(
-                                          color: AppTheme.muted,
+                                          color: AppTheme.resolve(
+                                            context,
+                                            AppTheme.muted,
+                                          ),
                                           height: 1.35,
                                         ),
                                   ),
@@ -807,7 +1001,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           AppChip(
                             icon: Icons.dns_outlined,
                             label: session!.serverUrl,
-                            color: AppTheme.steel,
+                            color: AppTheme.resolve(context, AppTheme.steel),
                           ),
                         ],
                         const SizedBox(height: 18),
@@ -889,6 +1083,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  _appearancePanel(),
+                  const SizedBox(height: 12),
                   _buildDataBackupPanel(),
                   const SizedBox(height: 12),
                   AppPanel(
@@ -901,12 +1097,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               width: 44,
                               height: 44,
                               decoration: BoxDecoration(
-                                color: AppTheme.steelSoft,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.steelSoft,
+                                ),
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.tune_outlined,
-                                color: AppTheme.steel,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.steel,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -928,7 +1130,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         .textTheme
                                         .bodyMedium
                                         ?.copyWith(
-                                          color: AppTheme.muted,
+                                          color: AppTheme.resolve(
+                                            context,
+                                            AppTheme.muted,
+                                          ),
                                           height: 1.35,
                                         ),
                                   ),
@@ -943,7 +1148,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: Theme.of(context).textTheme.labelLarge,
                         ),
                         const SizedBox(height: 8),
-                        SegmentedButton<InterfaceLanguageMode>(
+                        MiuixSegments<InterfaceLanguageMode>(
                           segments: [
                             ButtonSegment(
                               value: InterfaceLanguageMode.chinese,
@@ -981,12 +1186,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               width: 44,
                               height: 44,
                               decoration: BoxDecoration(
-                                color: AppTheme.primarySoft,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.primarySoft,
+                                ),
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.auto_awesome_outlined,
-                                color: AppTheme.primary,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.primary,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -1008,7 +1219,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         .textTheme
                                         .bodyMedium
                                         ?.copyWith(
-                                          color: AppTheme.muted,
+                                          color: AppTheme.resolve(
+                                            context,
+                                            AppTheme.muted,
+                                          ),
                                           height: 1.35,
                                         ),
                                   ),
@@ -1079,27 +1293,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       children: [
                         ListTile(
                           contentPadding: EdgeInsets.zero,
-                          leading: const Icon(
+                          leading: Icon(
                             Icons.info_outline,
-                            color: AppTheme.primary,
+                            color: AppTheme.resolve(context, AppTheme.primary),
                           ),
                           title: Text(context.l10n.version),
                           subtitle: const Text(appVersion),
                         ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
-                          leading: const Icon(
+                          leading: Icon(
                             Icons.person_outline,
-                            color: AppTheme.primary,
+                            color: AppTheme.resolve(context, AppTheme.primary),
                           ),
                           title: Text(context.l10n.developer),
                           subtitle: const Text(appDeveloperName),
                         ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
-                          leading: const Icon(
+                          leading: Icon(
                             Icons.code_outlined,
-                            color: AppTheme.primary,
+                            color: AppTheme.resolve(context, AppTheme.primary),
                           ),
                           title: Text(context.l10n.githubRepository),
                           subtitle: const Text(appGithubUrl),

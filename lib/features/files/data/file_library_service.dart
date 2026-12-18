@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'ocr_input_policy.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -14,6 +15,7 @@ import 'package:reader_mode/reader_mode.dart' as reader_mode;
 import 'package:sqflite/sqflite.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as syncfusion_pdf;
 
+import '../../../app_info.dart';
 import '../../../models/file_item.dart';
 import '../../../utils/ai_service.dart';
 import '../../../utils/cloud_sync_service.dart';
@@ -105,8 +107,8 @@ class FileLibraryService {
     final db = await LocalDatabase.instance.database;
     final rows = await db.query(
       'file_items',
-      where:
-          'archived_at IS NULL AND (ai_title_generated_at IS NULL OR updated_at > ai_title_generated_at)',
+      // Title generation is one-shot; metadata updates must not requeue items.
+      where: 'archived_at IS NULL AND ai_title_generated_at IS NULL',
       orderBy: 'updated_at DESC',
     );
     final tagsByItemId = await _loadTagsByItemId(
@@ -303,7 +305,7 @@ class FileLibraryService {
   Future<String> _downloadWebpage(HttpClient client, String url) async {
     final attempts = [
       _WebRequestProfile(
-        userAgent: 'RecordMyTime/6.0',
+        userAgent: 'RecordMyTime/$appVersion',
         referer: Uri.parse(url).origin,
       ),
       _WebRequestProfile(
@@ -559,7 +561,7 @@ class FileLibraryService {
         File? pageImageFile;
         try {
           page = await document.getPage(pageNumber);
-          final renderScale = _pdfRenderScale(page.width, page.height);
+          final renderScale = pdfOcrScale(page.width, page.height);
           final rendered = await page.render(
             width: page.width * renderScale,
             height: page.height * renderScale,
@@ -697,16 +699,6 @@ $body
     }
   }
 
-  double _pdfRenderScale(double width, double height) {
-    const preferredScale = 3.0;
-    const maxLongSide = 2600.0;
-    final longSide = math.max(width, height);
-    if (longSide <= 0) {
-      return preferredScale;
-    }
-    return math.min(preferredScale, math.max(1.0, maxLongSide / longSide));
-  }
-
   Future<FileItem> refreshImageOcrMarkdown(
     FileItem item, {
     ImageOcrLanguageMode languageMode = ImageOcrLanguageMode.chineseEnglish,
@@ -784,7 +776,6 @@ $body
     };
     final scriptNames = scripts.map((script) => script.name).toList();
     final lines = <_OcrLine>[];
-    final seenLines = <String>{};
     final failures = <String>[];
     var blockSerial = 0;
     try {
@@ -794,9 +785,15 @@ $body
         final recognizer = TextRecognizer(script: script);
         try {
           for (final tile in tiles) {
-            final recognized = await recognizer.processImage(
-              InputImage.fromFilePath(tile.file.path),
-            );
+            late final RecognizedText recognized;
+            try {
+              recognized = await recognizer.processImage(
+                InputImage.fromFilePath(tile.file.path),
+              );
+            } catch (error) {
+              failures.add('${script.name} at y=${tile.top}: $error');
+              continue;
+            }
             for (final block in recognized.blocks) {
               final currentBlock = blockSerial++;
               for (final line in block.lines) {
@@ -819,19 +816,16 @@ $body
                         ))) {
                   continue;
                 }
-                final dedupeKey = _ocrLineDedupeKey(cleaned, top);
-                if (seenLines.add(dedupeKey)) {
-                  lines.add(
-                    _OcrLine(
-                      text: cleaned,
-                      left: left,
-                      top: top,
-                      right: right,
-                      bottom: bottom,
-                      blockIndex: currentBlock,
-                    ),
-                  );
-                }
+                lines.add(
+                  _OcrLine(
+                    text: cleaned,
+                    left: left,
+                    top: top,
+                    right: right,
+                    bottom: bottom,
+                    blockIndex: currentBlock,
+                  ),
+                );
               }
             }
           }
@@ -1515,9 +1509,9 @@ $body
   }
 
   Future<List<_OcrTile>> _buildOcrTileFiles(File file, img.Image image) async {
-    const longImageHeightThreshold = 8000;
+    const longImageHeightThreshold = 4096;
     const longImageRatioThreshold = 4.0;
-    const tileHeight = 8000;
+    const tileHeight = 2560;
     const tileOverlap = 240;
     const scale = 1.0;
     const sourceTileHeight = tileHeight;
@@ -1532,6 +1526,7 @@ $body
     final directory = await _ensureDirectory('ocr_tiles');
     final tiles = <_OcrTile>[];
     var top = 0;
+    final runId = DateTime.now().microsecondsSinceEpoch;
     var index = 0;
     while (top < image.height) {
       final height = (image.height - top).clamp(1, sourceTileHeight).toInt();
@@ -1545,7 +1540,7 @@ $body
       final tileFile = File(
         p.join(
           directory.path,
-          '${p.basenameWithoutExtension(file.path)}_${index++}.png',
+          '${p.basenameWithoutExtension(file.path)}_${runId}_${index++}.png',
         ),
       );
       await tileFile.writeAsBytes(img.encodePng(tile));
@@ -1579,7 +1574,16 @@ $body
     for (final line in lines) {
       if (deduped.any(
         (existing) =>
-            (existing.top - line.top).abs() < 360 &&
+            sameOcrRegion(
+              existing.left,
+              existing.top,
+              existing.right,
+              existing.bottom,
+              line.left,
+              line.top,
+              line.right,
+              line.bottom,
+            ) &&
             (_ocrDedupeKey(existing.text) == _ocrDedupeKey(line.text) ||
                 _isSimilarOcrText(existing.text, line.text)),
       )) {
@@ -1764,6 +1768,7 @@ $body
 
   bool _isLikelyOcrNoiseLine(String line) {
     final compact = line.replaceAll(' ', '');
+    if (meaningfulShortOcrText(compact)) return false;
     if (compact.isEmpty) {
       return true;
     }
@@ -1772,9 +1777,6 @@ $body
       return true;
     }
     if (compact.runes.length == 1) {
-      return true;
-    }
-    if (RegExp(r'^\d{1,2}[:：]\d{2}$').hasMatch(compact)) {
       return true;
     }
     if (RegExp(r'^\d{1,2}[:：]\d{2}[oO0Il1|]{1,8}$').hasMatch(compact)) {
@@ -1826,12 +1828,6 @@ $body
       return true;
     }
     return false;
-  }
-
-  String _ocrLineDedupeKey(String value, double top) {
-    final key = _ocrDedupeKey(value);
-    final bucket = (top / 80).round();
-    return '$bucket:$key';
   }
 
   String _ocrDedupeKey(String value) {

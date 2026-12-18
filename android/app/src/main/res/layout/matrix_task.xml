@@ -1,0 +1,1 @@
+<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/matrix_task" android:layout_width="match_parent" android:layout_height="24dp" android:gravity="center_vertical" android:textSize="13sp" android:textColor="#EEEEEE" android:maxLines="1" android:ellipsize="end"/>

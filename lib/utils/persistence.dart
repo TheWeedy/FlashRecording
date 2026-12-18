@@ -40,62 +40,55 @@ class PersistenceService {
           .toList();
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    final jsonString = prefs.getString(_legacyEventsKey) ?? '[]';
-    final List<dynamic> jsonList = jsonDecode(jsonString) as List<dynamic>;
-    return jsonList
-        .map((e) => TimeEvent.fromJson(e as Map<String, dynamic>))
-        .toList();
+    // Once migrated, an empty table means the last event was deleted.
+    return [];
   }
 
-  Future<void> saveEvents(List<TimeEvent> events) async {
+  Map<String, Object?> _row(TimeEvent event) => {
+    'id': event.id,
+    'hours': event.hours,
+    'minutes': event.minutes,
+    'description': event.description,
+    'note': event.note,
+    'added_at': event.addedAt.toIso8601String(),
+    'updated_at': event.addedAt.toIso8601String(),
+    'type': event.type.name,
+    'linked_todo_id': event.linkedTodoId,
+    'linked_todo_title': event.linkedTodoTitle,
+    'record_mode': event.recordMode.name,
+  };
+
+  Future<void> addEvent(TimeEvent event) async {
     final db = await LocalDatabase.instance.database;
     await db.transaction((txn) async {
-      final existingRows = await txn.query('time_events', columns: ['id']);
-      final existingIds = existingRows
-          .map((row) => row['id'] as String)
-          .toSet();
-      final nextIds = events.map((event) => event.id).toSet();
+      await txn.insert('time_events', _row(event));
+      await _deletedRecordService.clearDeletion(
+        entityType: DeletedRecordService.entityTimeEvent,
+        entityId: event.id,
+        executor: txn,
+      );
+    });
+    CloudSyncService.instance.scheduleSync();
+  }
 
-      for (final deletedId in existingIds.difference(nextIds)) {
-        await _deletedRecordService.recordDeletion(
-          entityType: DeletedRecordService.entityTimeEvent,
-          entityId: deletedId,
-          executor: txn,
-        );
-      }
-
-      await txn.delete('time_events');
+  Future<void> deleteEvents(Set<String> ids) async {
+    if (ids.isEmpty) return;
+    final db = await LocalDatabase.instance.database;
+    final stamp = DateTime.now().toUtc().toIso8601String();
+    const kind = DeletedRecordService.entityTimeEvent;
+    await db.transaction((txn) async {
       final batch = txn.batch();
-      for (final event in events) {
-        batch.insert('time_events', {
-          'id': event.id,
-          'hours': event.hours,
-          'minutes': event.minutes,
-          'description': event.description,
-          'note': event.note,
-          'added_at': event.addedAt.toIso8601String(),
-          'updated_at': event.addedAt.toIso8601String(),
-          'type': event.type.name,
-          'linked_todo_id': event.linkedTodoId,
-          'linked_todo_title': event.linkedTodoTitle,
-          'record_mode': event.recordMode.name,
-        });
+      for (final id in ids) {
+        batch.delete('time_events', where: 'id=?', whereArgs: [id]);
+        batch.insert('deleted_records', {
+          'record_key': '$kind:$id',
+          'entity_type': kind,
+          'entity_id': id,
+          'deleted_at': stamp,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       await batch.commit(noResult: true);
-
-      for (final event in events) {
-        await _deletedRecordService.clearDeletion(
-          entityType: DeletedRecordService.entityTimeEvent,
-          entityId: event.id,
-          executor: txn,
-        );
-      }
     });
-
-    final prefs = await SharedPreferences.getInstance();
-    final jsonString = jsonEncode(events.map((e) => e.toJson()).toList());
-    await prefs.setString(_legacyEventsKey, jsonString);
     CloudSyncService.instance.scheduleSync();
   }
 
@@ -133,19 +126,7 @@ class PersistenceService {
     await db.transaction((txn) async {
       final batch = txn.batch();
       for (final event in legacyEvents) {
-        batch.insert('time_events', {
-          'id': event.id,
-          'hours': event.hours,
-          'minutes': event.minutes,
-          'description': event.description,
-          'note': event.note,
-          'added_at': event.addedAt.toIso8601String(),
-          'updated_at': event.addedAt.toIso8601String(),
-          'type': event.type.name,
-          'linked_todo_id': event.linkedTodoId,
-          'linked_todo_title': event.linkedTodoTitle,
-          'record_mode': event.recordMode.name,
-        });
+        batch.insert('time_events', _row(event));
       }
       await batch.commit(noResult: true);
     });

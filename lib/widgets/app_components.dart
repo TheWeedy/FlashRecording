@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
@@ -17,9 +18,12 @@ class FadeSlideIn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: AppTheme.medium + delay,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppTheme.medium + delay,
       curve: AppTheme.motionCurve,
       builder: (context, value, child) {
         final easedValue = value.clamp(0.0, 1.0);
@@ -36,6 +40,42 @@ class FadeSlideIn extends StatelessWidget {
   }
 }
 
+/// Only floating chrome samples the backdrop; list cells stay opaque.
+class MiuixGlass extends StatelessWidget {
+  const MiuixGlass({super.key, required this.child, required this.radius});
+  final Widget child;
+  final BorderRadius radius;
+  @override
+  Widget build(BuildContext context) {
+    final flat =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.highContrastOf(context);
+    final panel = DecoratedBox(
+      decoration: BoxDecoration(
+        color: AppTheme.resolve(
+          context,
+          AppTheme.surface,
+        ).withValues(alpha: flat ? 1 : .88),
+        borderRadius: radius,
+        border: Border.all(
+          color: AppTheme.resolve(context, AppTheme.border),
+          width: flat ? 1 : .7,
+        ),
+      ),
+      child: child,
+    );
+    return ClipRRect(
+      borderRadius: radius,
+      child: flat
+          ? panel
+          : BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              child: panel,
+            ),
+    );
+  }
+}
+
 Future<T?> showAppActionSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -43,19 +83,50 @@ Future<T?> showAppActionSheet<T>({
 }) {
   return showModalBottomSheet<T>(
     context: context,
-    showDragHandle: true,
+    useRootNavigator: true,
+    showDragHandle: false,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
     isScrollControlled: isScrollControlled,
-    sheetAnimationStyle: const AnimationStyle(
-      duration: AppTheme.medium,
-      reverseDuration: AppTheme.fast,
-    ),
-    builder: (sheetContext) {
-      return SafeArea(
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: AppTheme.medium,
+            reverseDuration: AppTheme.fast,
           ),
-          child: builder(sheetContext),
+    builder: (sheetContext) {
+      return MiuixGlass(
+        radius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.radiusSheet),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 38,
+              height: 4,
+              margin: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                color: AppTheme.resolve(sheetContext, AppTheme.faint),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            Flexible(
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+                  ),
+                  child: MediaQuery.removeViewInsets(
+                    context: sheetContext,
+                    removeBottom: true,
+                    child: Builder(builder: builder),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     },
@@ -91,7 +162,7 @@ class AppSheetHeader extends StatelessWidget {
               Text(
                 title,
                 style: theme.titleLarge?.copyWith(
-                  color: AppTheme.ink,
+                  color: AppTheme.resolve(context, AppTheme.ink),
                   fontWeight: FontWeight.w900,
                   height: 1.12,
                 ),
@@ -100,7 +171,7 @@ class AppSheetHeader extends StatelessWidget {
               Text(
                 description,
                 style: theme.bodyMedium?.copyWith(
-                  color: AppTheme.muted,
+                  color: AppTheme.resolve(context, AppTheme.muted),
                   height: 1.38,
                   fontWeight: FontWeight.w600,
                 ),
@@ -135,7 +206,7 @@ class FlatIllustrationBadge extends StatelessWidget {
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.14),
+                color: AppTheme.resolve(context, color).withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(AppTheme.radiusControl),
               ),
             ),
@@ -147,14 +218,21 @@ class FlatIllustrationBadge extends StatelessWidget {
               width: size * 0.36,
               height: size * 0.36,
               decoration: BoxDecoration(
-                color: AppTheme.sunshine,
+                color: AppTheme.resolve(context, AppTheme.sunshine),
                 borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                border: Border.all(color: AppTheme.surface, width: 2),
+                border: Border.all(
+                  color: AppTheme.resolve(context, AppTheme.surface),
+                  width: 2,
+                ),
               ),
             ),
           ),
           Center(
-            child: Icon(icon, color: color, size: size * 0.5),
+            child: Icon(
+              icon,
+              color: AppTheme.resolve(context, color),
+              size: size * 0.5,
+            ),
           ),
         ],
       ),
@@ -182,10 +260,10 @@ class AppActionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return AppPanel(
       padding: EdgeInsets.zero,
-      color: AppTheme.raisedSurface,
+      color: AppTheme.resolve(context, AppTheme.raisedSurface),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
@@ -201,7 +279,7 @@ class AppActionTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: AppTheme.ink,
+                        color: AppTheme.resolve(context, AppTheme.ink),
                         fontWeight: FontWeight.w900,
                       ),
                     ),
@@ -211,7 +289,7 @@ class AppActionTile extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: AppTheme.muted,
+                        color: AppTheme.resolve(context, AppTheme.muted),
                         height: 1.3,
                         fontWeight: FontWeight.w600,
                       ),
@@ -252,8 +330,12 @@ class PageIntro extends StatelessWidget {
     final theme = Theme.of(context).textTheme;
     return FadeSlideIn(
       child: DecoratedBox(
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AppTheme.border)),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: AppTheme.resolve(context, AppTheme.border),
+            ),
+          ),
         ),
         child: Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -269,7 +351,7 @@ class PageIntro extends StatelessWidget {
                         eyebrow.toUpperCase(),
                         style: AppTheme.operationText(
                           theme.labelSmall?.copyWith(
-                            color: AppTheme.primary,
+                            color: AppTheme.resolve(context, AppTheme.primary),
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -282,7 +364,7 @@ class PageIntro extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: theme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w800,
-                        color: AppTheme.ink,
+                        color: AppTheme.resolve(context, AppTheme.ink),
                         height: 1.06,
                       ),
                     ),
@@ -294,7 +376,7 @@ class PageIntro extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: AppTheme.operationText(
                           theme.bodySmall?.copyWith(
-                            color: AppTheme.muted,
+                            color: AppTheme.resolve(context, AppTheme.muted),
                             height: 1.35,
                             fontWeight: FontWeight.w600,
                           ),
@@ -311,7 +393,7 @@ class PageIntro extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: AppTheme.operationText(
                           theme.bodySmall?.copyWith(
-                            color: AppTheme.muted,
+                            color: AppTheme.resolve(context, AppTheme.muted),
                             height: 1.2,
                             fontWeight: FontWeight.w700,
                           ),
@@ -354,13 +436,17 @@ class AppPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
-      duration: AppTheme.fast,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppTheme.fast,
       curve: AppTheme.motionCurve,
       decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-        border: Border.all(color: borderColor),
-        boxShadow: color == AppTheme.surface ? AppTheme.cardShadow : null,
+        color: AppTheme.resolve(context, color),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
+        border: Border.all(color: AppTheme.resolve(context, borderColor)),
+        boxShadow: color == AppTheme.resolve(context, AppTheme.surface)
+            ? AppTheme.cardShadow
+            : null,
       ),
       child: Padding(padding: padding, child: child),
     );
@@ -417,7 +503,7 @@ class MetricTile extends StatelessWidget {
                       style: AppTheme.operationText(
                         theme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w900,
-                          color: AppTheme.ink,
+                          color: AppTheme.resolve(context, AppTheme.ink),
                           height: 1.02,
                         ),
                       ),
@@ -429,7 +515,7 @@ class MetricTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: AppTheme.operationText(
                         theme.labelSmall?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -461,7 +547,7 @@ class EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     return AppPanel(
-      color: AppTheme.raisedSurface,
+      color: AppTheme.resolve(context, AppTheme.raisedSurface),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -470,10 +556,13 @@ class EmptyState extends StatelessWidget {
             width: 52,
             height: 52,
             decoration: BoxDecoration(
-              color: AppTheme.primarySoft,
+              color: AppTheme.resolve(context, AppTheme.primarySoft),
               borderRadius: BorderRadius.circular(999),
             ),
-            child: Icon(icon, color: AppTheme.primary),
+            child: Icon(
+              icon,
+              color: AppTheme.resolve(context, AppTheme.primary),
+            ),
           ),
           const SizedBox(height: 14),
           Text(
@@ -486,7 +575,7 @@ class EmptyState extends StatelessWidget {
             message,
             textAlign: TextAlign.center,
             style: theme.bodyMedium?.copyWith(
-              color: AppTheme.muted,
+              color: AppTheme.resolve(context, AppTheme.muted),
               height: 1.35,
             ),
           ),
@@ -508,7 +597,7 @@ class ColorDot extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: color,
+        color: AppTheme.resolve(context, color),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: Colors.white, width: 1.5),
       ),
@@ -536,16 +625,16 @@ class QuietIconButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: onPressed,
       icon: Icon(icon),
-      color: color,
-      iconSize: 19,
-      constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+      color: AppTheme.resolve(context, color),
+      iconSize: 22,
+      constraints: const BoxConstraints.tightFor(width: 44, height: 44),
       padding: EdgeInsets.zero,
       style: IconButton.styleFrom(
-        backgroundColor: AppTheme.surface,
-        disabledForegroundColor: AppTheme.faint,
+        backgroundColor: AppTheme.resolve(context, AppTheme.surface),
+        disabledForegroundColor: AppTheme.resolve(context, AppTheme.faint),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: const BorderSide(color: AppTheme.border),
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
         ),
       ),
     );
@@ -571,9 +660,11 @@ class AppChip extends StatelessWidget {
     final chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: AppTheme.resolve(context, color).withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: color.withValues(alpha: 0.14)),
+        border: Border.all(
+          color: AppTheme.resolve(context, color).withValues(alpha: 0.14),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -588,7 +679,7 @@ class AppChip extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: color,
+                color: AppTheme.resolve(context, color),
                 fontWeight: FontWeight.w800,
               ),
             )
@@ -599,7 +690,7 @@ class AppChip extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: color,
+                  color: AppTheme.resolve(context, color),
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -619,7 +710,9 @@ class AppChip extends StatelessWidget {
 }
 
 class AiMarkdownBlock extends StatelessWidget {
-  const AiMarkdownBlock({super.key, required this.data});
+  const AiMarkdownBlock({super.key, required this.data, this.bodyFontSize});
+
+  final double? bodyFontSize;
 
   final String data;
 
@@ -627,47 +720,111 @@ class AiMarkdownBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     final bodyStyle = theme.bodyMedium?.copyWith(
-      color: AppTheme.ink,
+      fontSize: bodyFontSize,
+      color: AppTheme.resolve(context, AppTheme.ink),
       height: 1.5,
       fontWeight: FontWeight.w500,
     );
 
-    return MarkdownBody(
-      data: data,
-      selectable: true,
-      styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
-        p: bodyStyle,
-        listBullet: bodyStyle?.copyWith(color: AppTheme.primary),
-        strong: bodyStyle?.copyWith(fontWeight: FontWeight.w800),
-        em: bodyStyle?.copyWith(fontStyle: FontStyle.italic),
-        h1: theme.titleLarge?.copyWith(
-          color: AppTheme.ink,
-          fontWeight: FontWeight.w800,
-          height: 1.25,
+    return SelectionArea(
+      child: MarkdownBody(
+        data: data,
+        selectable: false,
+        styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+          p: bodyStyle,
+          tableBody: bodyStyle,
+          tableHead: bodyStyle?.copyWith(fontWeight: FontWeight.bold),
+          listBullet: bodyStyle?.copyWith(
+            color: AppTheme.resolve(context, AppTheme.primary),
+          ),
+          strong: bodyStyle?.copyWith(fontWeight: FontWeight.w800),
+          em: bodyStyle?.copyWith(fontStyle: FontStyle.italic),
+          h1: theme.titleLarge?.copyWith(
+            color: AppTheme.resolve(context, AppTheme.ink),
+            fontWeight: FontWeight.w800,
+            height: 1.25,
+          ),
+          h2: theme.titleMedium?.copyWith(
+            color: AppTheme.resolve(context, AppTheme.ink),
+            fontWeight: FontWeight.w800,
+            height: 1.3,
+          ),
+          h3: theme.titleSmall?.copyWith(
+            color: AppTheme.resolve(context, AppTheme.ink),
+            fontWeight: FontWeight.w800,
+            height: 1.35,
+          ),
+          blockquote: bodyStyle?.copyWith(
+            color: AppTheme.resolve(context, AppTheme.muted),
+          ),
+          code: theme.bodyMedium?.copyWith(
+            fontSize: bodyFontSize,
+            color: AppTheme.resolve(context, AppTheme.steel),
+            backgroundColor: AppTheme.resolve(context, AppTheme.primarySoft),
+            fontFamily: 'monospace',
+          ),
+          codeblockDecoration: BoxDecoration(
+            color: AppTheme.resolve(context, AppTheme.primarySoft),
+            borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+            border: Border.all(
+              color: AppTheme.resolve(context, AppTheme.border),
+            ),
+          ),
+          blockSpacing: 10,
+          listIndent: 22,
         ),
-        h2: theme.titleMedium?.copyWith(
-          color: AppTheme.ink,
-          fontWeight: FontWeight.w800,
-          height: 1.3,
+      ),
+    );
+  }
+}
+
+/// Keep the sheet flush with the usable bottom; Dialog consumes IME insets once.
+class MiuixPrompt extends StatelessWidget {
+  const MiuixPrompt({
+    super.key,
+    required this.title,
+    this.content,
+    required this.actions,
+  });
+  final Widget title;
+  final Widget? content;
+  final List<Widget> actions;
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      alignment: Alignment.bottomCenter,
+      insetPadding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      child: MiuixGlass(
+        radius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DefaultTextStyle(
+                style: Theme.of(context).textTheme.titleLarge!,
+                child: title,
+              ),
+              if (content != null)
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: content!,
+                  ),
+                ),
+              const SizedBox(height: 16),
+              OverflowBar(
+                alignment: MainAxisAlignment.end,
+                spacing: 8,
+                overflowSpacing: 4,
+                children: actions,
+              ),
+            ],
+          ),
         ),
-        h3: theme.titleSmall?.copyWith(
-          color: AppTheme.ink,
-          fontWeight: FontWeight.w800,
-          height: 1.35,
-        ),
-        blockquote: bodyStyle?.copyWith(color: AppTheme.muted),
-        code: theme.bodyMedium?.copyWith(
-          color: AppTheme.steel,
-          backgroundColor: AppTheme.primarySoft,
-          fontFamily: 'monospace',
-        ),
-        codeblockDecoration: BoxDecoration(
-          color: AppTheme.primarySoft,
-          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-          border: Border.all(color: AppTheme.border),
-        ),
-        blockSpacing: 10,
-        listIndent: 22,
       ),
     );
   }

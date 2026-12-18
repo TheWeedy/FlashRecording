@@ -1,4 +1,4 @@
-import 'dart:async';
+import '../utils/record_day.dart';
 
 import 'package:flutter/material.dart';
 
@@ -35,6 +35,39 @@ class NoteListScreenState extends State<NoteListScreen>
 
   List<NoteItem> _notes = [];
   List<NoteItem> _archivedNotes = [];
+  bool _all = false;
+  DateTime? _day;
+  List<NoteItem> get _visible {
+    final now = RecordDay.today;
+    final start = DateTime(now.year, now.month, now.day - 6);
+    return _notes
+        .where(
+          (n) => _day != null
+              ? DateUtils.isSameDay(RecordDay.of(n.createdAt), _day)
+              : _all || !RecordDay.of(n.updatedAt).isBefore(start),
+        )
+        .toList();
+  }
+
+  Future<void> _calendar() async {
+    final dates = _notes.map((n) => RecordDay.of(n.createdAt)).toSet().toList()
+      ..sort();
+    if (dates.isEmpty) return;
+    final date = await showDatePicker(
+      context: context,
+      initialDate: dates.contains(_day) ? _day : dates.last,
+      firstDate: dates.first,
+      lastDate: dates.last,
+      selectableDayPredicate: dates.contains,
+    );
+    if (mounted && date != null) {
+      setState(() {
+        _day = date;
+        _focusedNoteId = null;
+      });
+    }
+  }
+
   String? _focusedNoteId;
   bool _isLoading = true;
 
@@ -56,7 +89,6 @@ class NoteListScreenState extends State<NoteListScreen>
   void initState() {
     super.initState();
     _loadNotes();
-    unawaited(refreshFromCloud(force: false));
   }
 
   @override
@@ -106,8 +138,13 @@ class NoteListScreenState extends State<NoteListScreen>
     if (isSelectionMode) {
       return;
     }
+    final history = note == null ? null : await _service.editorHistory(note);
+    if (!mounted) return;
     final result = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => NoteEditorScreen(initialNote: note)),
+      MaterialPageRoute(
+        builder: (_) =>
+            NoteEditorScreen(initialNote: note, savedHistory: history),
+      ),
     );
     if (result == true) {
       await _loadNotes();
@@ -115,7 +152,7 @@ class NoteListScreenState extends State<NoteListScreen>
   }
 
   NoteItem? get _focusedNote {
-    final allNotes = [..._notes, ..._archivedNotes];
+    final allNotes = _visible;
     if (allNotes.isEmpty) {
       return null;
     }
@@ -162,7 +199,7 @@ class NoteListScreenState extends State<NoteListScreen>
     final shouldDelete =
         await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => MiuixPrompt(
             title: Text(context.l10n.deleteSelectedNotes),
             content: Text(context.l10n.deleteNotesMessage(selectedIds.length)),
             actions: [
@@ -192,11 +229,21 @@ class NoteListScreenState extends State<NoteListScreen>
   String _formatDateTime(DateTime value) => fmt.formatDateTime(value);
 
   String _notesHeaderMeta() {
-    return context.l10n.ui(
-      '${_notes.length} 篇笔记 · 归档 ${_archivedNotes.length}',
-      '${_notes.length} notes · ${_archivedNotes.length} archived',
-      '${_notes.length} 件のノート · アーカイブ ${_archivedNotes.length}',
-    );
+    final entries = [..._notes, ..._archivedNotes];
+    if (entries.isEmpty) return '';
+    final latest = entries
+        .map((n) => n.updatedAt)
+        .reduce((a, b) => a.isAfter(b) ? a : b);
+    final gap = DateTime.now().difference(latest);
+    final label = gap.inDays > 0
+        ? context.l10n.ui('${gap.inDays} 天', '${gap.inDays}d')
+        : gap.inHours > 0
+        ? context.l10n.ui('${gap.inHours} 小时', '${gap.inHours}h')
+        : context.l10n.ui(
+            '${gap.inMinutes.clamp(0, 59)} 分钟',
+            '${gap.inMinutes.clamp(0, 59)}m',
+          );
+    return context.l10n.ui('距上次编辑 $label', 'Last edit: $label ago');
   }
 
   Future<void> _showArchivedNotes() async {
@@ -206,10 +253,8 @@ class NoteListScreenState extends State<NoteListScreen>
       title: context.l10n.archivedNotes,
       emptyMessage: context.l10n.noArchivedNotes,
       itemCount: _archivedNotes.length,
-      itemBuilder: (context, index) => _buildNoteCard(
-        _archivedNotes[index],
-        archived: true,
-      ),
+      itemBuilder: (context, index) =>
+          _buildNoteCard(_archivedNotes[index], archived: true),
     );
   }
 
@@ -217,25 +262,30 @@ class NoteListScreenState extends State<NoteListScreen>
     NoteItem note, {
     bool archived = false,
     bool desktop = false,
+    bool focused = false,
   }) {
-    final isSelected =
-        selectedIds.contains(note.id) ||
-        desktop && _focusedNote?.id == note.id;
+    final isSelected = selectedIds.contains(note.id) || focused;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: AnimatedContainer(
-        duration: AppTheme.fast,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : AppTheme.fast,
         curve: AppTheme.motionCurve,
         decoration: BoxDecoration(
-          color: isSelected ? AppTheme.copperSoft : AppTheme.surface,
-          borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+          color: isSelected
+              ? AppTheme.resolve(context, AppTheme.copperSoft)
+              : AppTheme.resolve(context, AppTheme.surface),
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
           border: Border.all(
-            color: isSelected ? AppTheme.copper : AppTheme.border,
+            color: isSelected
+                ? AppTheme.resolve(context, AppTheme.copper)
+                : AppTheme.resolve(context, AppTheme.border),
           ),
           boxShadow: isSelected ? [] : AppTheme.cardShadow,
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
           onTap: desktop
               ? () => setState(() => _focusedNoteId = note.id)
               : archived
@@ -265,21 +315,6 @@ class NoteListScreenState extends State<NoteListScreen>
                     onChanged: (_) => toggleSelection(note.id),
                   ),
                   const SizedBox(width: 4),
-                ] else ...[
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: AppTheme.copper.withValues(alpha: 0.13),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.notes_rounded,
-                      size: 17,
-                      color: AppTheme.copper,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
                 ],
                 Expanded(
                   child: Column(
@@ -303,18 +338,15 @@ class NoteListScreenState extends State<NoteListScreen>
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           height: 1.3,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
                       const SizedBox(height: 7),
-                      AppChip(
-                        icon: Icons.update,
-                        label: context.l10n.updatedAt(
-                          _formatDateTime(note.updatedAt),
-                        ),
-                        color: AppTheme.steel,
+                      Text(
+                        _formatDateTime(note.updatedAt),
+                        style: Theme.of(context).textTheme.labelSmall,
                       ),
                     ],
                   ),
@@ -325,7 +357,7 @@ class NoteListScreenState extends State<NoteListScreen>
                     tooltip: context.l10n.restore,
                     onPressed: () => _restoreNote(note),
                     icon: Icons.unarchive_outlined,
-                    color: AppTheme.primary,
+                    color: AppTheme.resolve(context, AppTheme.primary),
                   ),
               ],
             ),
@@ -345,10 +377,53 @@ class NoteListScreenState extends State<NoteListScreen>
         ),
       );
     }
+    final notes = _visible;
+    final focusedId = desktop ? _focusedNote?.id : null;
     return SliverList.builder(
-      itemCount: _notes.length,
+      itemCount: notes.length + 1,
       itemBuilder: (context, index) {
-        return _buildNoteCard(_notes[index], desktop: desktop);
+        if (index == notes.length) {
+          return Column(
+            children: [
+              if (notes.isEmpty)
+                Text(context.l10n.ui('这段时间没有日记', 'No entries in this period')),
+              Wrap(
+                alignment: WrapAlignment.center,
+                children: [
+                  TextButton(
+                    onPressed: isSelectionMode
+                        ? null
+                        : () => setState(() {
+                            _all = _day != null || !_all;
+                            _day = null;
+                          }),
+                    child: Text(
+                      _all && _day == null
+                          ? context.l10n.ui('最近七天', 'Last 7 days')
+                          : context.l10n.ui('查看全部', 'View all'),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: isSelectionMode ? null : _calendar,
+                    icon: const Icon(Icons.calendar_month),
+                    label: Text(
+                      _day == null
+                          ? context.l10n.ui('日历', 'Calendar')
+                          : MaterialLocalizations.of(
+                              context,
+                            ).formatShortDate(_day!),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        }
+        return _buildNoteCard(
+          notes[index],
+          desktop: desktop,
+          focused: notes[index].id == focusedId,
+        );
       },
     );
   }
@@ -386,7 +461,9 @@ class NoteListScreenState extends State<NoteListScreen>
                     ? Icons.unarchive_outlined
                     : Icons.archive_outlined,
                 tooltip: archived ? context.l10n.restore : context.l10n.archive,
-                color: archived ? AppTheme.primary : AppTheme.muted,
+                color: archived
+                    ? AppTheme.resolve(context, AppTheme.primary)
+                    : AppTheme.resolve(context, AppTheme.muted),
                 onPressed: () =>
                     archived ? _restoreNote(note) : _archiveNote(note),
               ),
@@ -395,13 +472,10 @@ class NoteListScreenState extends State<NoteListScreen>
         ),
         const SizedBox(height: AppTheme.space3),
         AppPanel(
-          child: SelectableText(
-            note.plainTextPreview.isEmpty
+          child: AiMarkdownBlock(
+            data: note.plainTextPreview.isEmpty
                 ? context.l10n.ui('空白笔记', 'Blank note', '空白ノート')
                 : note.plainTextPreview,
-            style: Theme.of(
-              context,
-            ).textTheme.bodyLarge?.copyWith(color: AppTheme.ink, height: 1.55),
           ),
         ),
       ],
@@ -428,7 +502,7 @@ class NoteListScreenState extends State<NoteListScreen>
                         '删除前请确认选中的笔记。',
                         'Review selected notes before deleting them.',
                       )
-                    : _notesHeaderMeta(),
+                    : '',
                 showContext: false,
                 showCompactMeta: true,
                 trailing: QuietIconButton(
@@ -439,6 +513,18 @@ class NoteListScreenState extends State<NoteListScreen>
               ),
             ),
             const SliverToBoxAdapter(child: SizedBox(height: AppTheme.space3)),
+            if (!isSelectionMode && _notesHeaderMeta().isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    _notesHeaderMeta(),
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
             _buildNoteList(desktop: true),
           ],
         ),
@@ -449,6 +535,7 @@ class NoteListScreenState extends State<NoteListScreen>
 
   @override
   Widget build(BuildContext context) {
+    RecordDay.watch(context);
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -490,7 +577,7 @@ class NoteListScreenState extends State<NoteListScreen>
                                 '删除前请确认选中的笔记。',
                                 'Review selected notes before deleting them.',
                               )
-                            : _notesHeaderMeta(),
+                            : '',
                         showContext: false,
                         showCompactMeta: true,
                         trailing: isSelectionMode
@@ -498,7 +585,10 @@ class NoteListScreenState extends State<NoteListScreen>
                                 onPressed: exitSelectionMode,
                                 icon: Icons.close,
                                 tooltip: context.l10n.clearSelection,
-                                color: AppTheme.danger,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.danger,
+                                ),
                               )
                             : QuietIconButton(
                                 onPressed: _showArchivedNotes,
@@ -508,6 +598,17 @@ class NoteListScreenState extends State<NoteListScreen>
                       ),
                     ),
                     const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                    if (!isSelectionMode && _notesHeaderMeta().isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(
+                            _notesHeaderMeta(),
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
                     _buildNoteList(desktop: false),
                   ],
                 ),

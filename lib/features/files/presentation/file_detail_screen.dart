@@ -1,3 +1,4 @@
+import '../../../widgets/miuix_controls.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,7 @@ import 'package:video_player/video_player.dart';
 import '../../../models/file_item.dart';
 import '../../../theme/app_theme.dart';
 import '../../../utils/app_localizations.dart';
+import '../../../utils/app_preferences_service.dart';
 import '../../../widgets/app_components.dart';
 import '../data/file_library_service.dart';
 import 'live_markdown_capture.dart';
@@ -123,7 +125,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
       context: context,
       builder: (dialogContext) {
         final l10n = dialogContext.l10n;
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(l10n.renameFile),
           content: TextField(
             controller: controller,
@@ -260,11 +262,11 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         ),
         PopupMenuButton<String>(
           tooltip: context.l10n.fileActions,
-          color: AppTheme.surface,
+          color: AppTheme.resolve(context, AppTheme.surface),
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-            side: const BorderSide(color: AppTheme.border),
+            side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
           ),
           onSelected: (value) {
             if (value == 'copy-url') {
@@ -409,18 +411,10 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   }) {
     return SizedBox(
       width: double.infinity,
-      child: SegmentedButton<T>(
+      child: MiuixSegments<T>(
         segments: segments,
         selected: selected,
-        showSelectedIcon: false,
         onSelectionChanged: onSelectionChanged,
-        style: ButtonStyle(
-          visualDensity: VisualDensity.compact,
-          minimumSize: const WidgetStatePropertyAll(Size(0, 56)),
-          padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          ),
-        ),
       ),
     );
   }
@@ -436,7 +430,19 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
             _MarkdownMetadataPanel(metadata: parsed.metadata),
             const SizedBox(height: 14),
           ],
-          AiMarkdownBlock(data: parsed.body),
+          if (MediaQuery.sizeOf(context).shortestSide < 600 ||
+              _item.kind == FileItemKind.image ||
+              (_item.kind == FileItemKind.pdf &&
+                  parsed.metadata['pdf_capture_mode'] == 'page_image_ocr'))
+            ValueListenableBuilder<AppPreferences>(
+              valueListenable: AppPreferencesService.instance.notifier,
+              builder: (context, prefs, _) => AiMarkdownBlock(
+                data: parsed.body,
+                bodyFontSize: prefs.noteFontSize.toDouble(),
+              ),
+            )
+          else
+            AiMarkdownBlock(data: parsed.body),
         ],
       ),
     );
@@ -627,14 +633,14 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   Widget _buildOcrRefreshActions() {
     return AppPanel(
       padding: const EdgeInsets.all(12),
-      color: AppTheme.raisedSurface,
+      color: AppTheme.resolve(context, AppTheme.raisedSurface),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             context.l10n.updateOcrHelp,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppTheme.muted,
+              color: AppTheme.resolve(context, AppTheme.muted),
               height: 1.35,
               fontWeight: FontWeight.w600,
             ),
@@ -780,13 +786,13 @@ class _MenuAction extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 20, color: AppTheme.ink),
+          Icon(icon, size: 20, color: AppTheme.resolve(context, AppTheme.ink)),
           const SizedBox(width: 12),
           Flexible(
             child: Text(
               label,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: AppTheme.ink,
+                color: AppTheme.resolve(context, AppTheme.ink),
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -898,21 +904,25 @@ class _MarkdownMetadataPanel extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.raisedSurface,
+        color: AppTheme.resolve(context, AppTheme.raisedSurface),
         borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-        border: Border.all(color: AppTheme.border),
+        border: Border.all(color: AppTheme.resolve(context, AppTheme.border)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.info_outline, size: 18, color: AppTheme.primary),
+              Icon(
+                Icons.info_outline,
+                size: 18,
+                color: AppTheme.resolve(context, AppTheme.primary),
+              ),
               const SizedBox(width: 7),
               Text(
                 l10n.ocrMetadata,
                 style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: AppTheme.primary,
+                  color: AppTheme.resolve(context, AppTheme.primary),
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -964,13 +974,17 @@ class _MetadataChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: AppTheme.primarySoft,
-          borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+          color: AppTheme.resolve(context, AppTheme.primarySoft),
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(entry.icon, size: 15, color: AppTheme.primary),
+            Icon(
+              entry.icon,
+              size: 15,
+              color: AppTheme.resolve(context, AppTheme.primary),
+            ),
             const SizedBox(width: 6),
             Flexible(
               child: Text(
@@ -978,7 +992,7 @@ class _MetadataChip extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: AppTheme.primary,
+                  color: AppTheme.resolve(context, AppTheme.primary),
                   fontWeight: FontWeight.w700,
                   height: 1.25,
                 ),
@@ -1013,10 +1027,13 @@ class _UnavailableContent extends StatelessWidget {
             width: 50,
             height: 50,
             decoration: BoxDecoration(
-              color: AppTheme.primarySoft,
+              color: AppTheme.resolve(context, AppTheme.primarySoft),
               borderRadius: BorderRadius.circular(16),
             ),
-            child: Icon(icon, color: AppTheme.primary),
+            child: Icon(
+              icon,
+              color: AppTheme.resolve(context, AppTheme.primary),
+            ),
           ),
           const SizedBox(height: 12),
           Text(
@@ -1029,7 +1046,7 @@ class _UnavailableContent extends StatelessWidget {
             message,
             textAlign: TextAlign.center,
             style: theme.bodyMedium?.copyWith(
-              color: AppTheme.muted,
+              color: AppTheme.resolve(context, AppTheme.muted),
               height: 1.4,
             ),
           ),

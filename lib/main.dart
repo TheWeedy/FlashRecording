@@ -1,3 +1,5 @@
+import 'widgets/app_components.dart';
+import 'features/planner/widget_bridge.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -8,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'app_info.dart';
+import 'utils/record_day.dart';
+import 'features/planner/planner_screen.dart';
 import 'features/files/data/file_library_service.dart';
 import 'features/files/presentation/files_screen.dart';
 import 'models/time_event.dart';
@@ -51,7 +55,40 @@ class MyApp extends StatelessWidget {
           localizationsDelegates:
               FlutterQuillLocalizations.localizationsDelegates,
           supportedLocales: FlutterQuillLocalizations.supportedLocales,
-          theme: AppTheme.light(),
+          theme: AppTheme.light(
+            still: preferences.stillMode,
+            cardRadiusPercent: preferences.cardRadiusPercent,
+          ),
+          darkTheme: AppTheme.light(
+            dark: true,
+            still: preferences.stillMode,
+            cardRadiusPercent: preferences.cardRadiusPercent,
+          ),
+          themeAnimationDuration: preferences.stillMode
+              ? Duration.zero
+              : kThemeAnimationDuration,
+          builder: (context, child) {
+            final media = MediaQuery.of(context);
+            return MediaQuery(
+              data: media.copyWith(
+                disableAnimations:
+                    preferences.stillMode || media.disableAnimations,
+                textScaler: _InterfaceScale(
+                  media.textScaler,
+                  preferences.uiPercent,
+                ),
+              ),
+              child: RecordDayClock(
+                hour: preferences.lateRollover ? 4 : 0,
+                child: child!,
+              ),
+            );
+          },
+          themeMode: preferences.darkMode == null
+              ? ThemeMode.system
+              : preferences.darkMode!
+              ? ThemeMode.dark
+              : ThemeMode.light,
           home: AppBootstrap(appTitle: l10n.appName),
         );
       },
@@ -140,6 +177,19 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   bool _isResyncingPageAfterResize = false;
   Size? _lastViewSize;
   Timer? _foregroundSyncTimer;
+  Timer? _navigationTimer;
+  int _eventGeneration = 0;
+  bool _refreshQueued = false;
+  void _refreshAfterNavigation() {
+    _navigationTimer?.cancel();
+    _navigationTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_refreshCurrentPage(force: false));
+      }
+    });
+  }
+
   StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
 
   @override
@@ -148,7 +198,25 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     _pageController = PageController();
     WidgetsBinding.instance.addObserver(this);
     _bootstrap();
+    if (Platform.isAndroid || Platform.isMacOS) {
+      MatrixWidgetBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'habitChanged') {
+          CloudSyncService.instance.plannerRevision.value++;
+          CloudSyncService.instance.scheduleSync();
+        }
+        if (call.method == 'available') await _openWidgetAction();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openWidgetAction());
+    }
     _listenForSharedContent();
+    _startForegroundSync();
+  }
+
+  void _startForegroundSync() {
+    _foregroundSyncTimer?.cancel();
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
     _foregroundSyncTimer = Timer.periodic(_foregroundSyncInterval, (_) {
       unawaited(_refreshCurrentPage(force: false));
     });
@@ -156,23 +224,62 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (Platform.isAndroid || Platform.isMacOS) {
+      MatrixWidgetBridge.channel.setMethodCallHandler(null);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _fabController.dispose();
     _pageController.dispose();
     _foregroundSyncTimer?.cancel();
+    _navigationTimer?.cancel();
     _shareSubscription?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foregroundSyncTimer?.cancel();
+    _navigationTimer?.cancel();
     if (state == AppLifecycleState.resumed) {
+      _startForegroundSync();
       unawaited(_refreshCurrentPage(force: false));
     }
   }
 
+  MaterialPageRoute<void>? _widgetRoute;
+  Future<void> _openWidgetAction() async {
+    if (!mounted) return;
+    final action = await MatrixWidgetBridge.channel.invokeMethod<String>(
+      'consume',
+    );
+    if (action == null || !mounted) return;
+    final nav = Navigator.of(context);
+    final old = _widgetRoute;
+    if (old != null && old.isActive) {
+      nav.popUntil(
+        (route) =>
+            route == old ||
+            route.isFirst ||
+            route.popDisposition == RoutePopDisposition.doNotPop,
+      );
+      if (old.isCurrent) nav.removeRoute(old);
+    }
+    unawaited(
+      nav.push<void>(
+        _widgetRoute = MaterialPageRoute<void>(
+          settings: const RouteSettings(name: '/matrix-widget'),
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('四象限')),
+            body: PlannerScreen(widgetAction: action),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _bootstrap() async {
     await _loadEvents();
+    if (Platform.isMacOS) unawaited(MatrixWidgetBridge.refresh());
     unawaited(_syncAndReload());
   }
 
@@ -187,7 +294,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshCurrentPage({bool force = true}) async {
-    if (_isRefreshingCurrentPage || _isSelectionMode) {
+    if (_isRefreshingCurrentPage) {
+      _refreshQueued = true;
+      return;
+    }
+    if (_isSelectionMode) {
       return;
     }
     _isRefreshingCurrentPage = true;
@@ -202,15 +313,22 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
           await _todosKey.currentState?.refreshFromCloud(force: force);
         case 4:
           await _filesKey.currentState?.refreshFromCloud(force: force);
+        case 5:
+          await CloudSyncService.instance.syncNow(force: force);
       }
     } finally {
       _isRefreshingCurrentPage = false;
+      if (mounted && _refreshQueued) {
+        _refreshQueued = false;
+        _refreshAfterNavigation();
+      }
     }
   }
 
   Future<void> _loadEvents() async {
+    final request = ++_eventGeneration;
     final events = await PersistenceService().loadEvents();
-    if (!mounted) {
+    if (!mounted || request != _eventGeneration) {
       return;
     }
     setState(() {
@@ -281,15 +399,24 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     _onNavigate(filesIndex);
   }
 
-  Future<void> _saveEvents() async {
-    await PersistenceService().saveEvents(_events);
-  }
-
-  void _addEvent(TimeEvent event) {
-    setState(() {
-      _events.insert(0, event);
-    });
-    _saveEvents();
+  Future<bool> _addEvent(TimeEvent event) async {
+    try {
+      await PersistenceService().addEvent(event);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('保存失败，已保留输入，请重试')));
+      }
+      return false;
+    }
+    if (mounted) {
+      _eventGeneration++;
+      setState(
+        () => _events = [event, ..._events.where((e) => e.id != event.id)],
+      );
+    }
+    return true;
   }
 
   void _deleteSelected(Set<String> selectedIds) {
@@ -315,7 +442,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     final shouldDelete =
         await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => MiuixPrompt(
             title: Text(context.l10n.deleteSelectedEntries),
             content: Text(
               context.l10n.deleteEntriesMessage(_selectedIds.length),
@@ -338,12 +465,24 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       return;
     }
 
+    final ids = Set<String>.of(_selectedIds);
+    try {
+      await PersistenceService().deleteEvents(ids);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('删除失败，请重试')));
+      }
+      return;
+    }
+    if (!mounted) return;
+    _eventGeneration++;
     setState(() {
-      _events.removeWhere((event) => _selectedIds.contains(event.id));
+      _events = _events.where((event) => !ids.contains(event.id)).toList();
       _selectedIds.clear();
       _isSelectionMode = false;
     });
-    await _saveEvents();
   }
 
   void _selectPage(int index) {
@@ -357,7 +496,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       setState(() {
         _currentIndex = index;
       });
-      unawaited(_refreshCurrentPage(force: false));
+      _refreshAfterNavigation();
     }
     _fabController.setCurrentPage(index);
   }
@@ -372,8 +511,13 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     setState(() {
       _currentIndex = index;
     });
-    unawaited(_refreshCurrentPage(force: false));
-    if (_pageController.hasClients) {
+    _refreshAfterNavigation();
+    if (_pageController.hasClients &&
+        (MediaQuery.disableAnimationsOf(context) ||
+            ((_pageController.page ?? 0) - index).abs() > 1.01)) {
+      _pageController.jumpToPage(index);
+      _fabController.setCurrentPage(index);
+    } else if (_pageController.hasClients) {
       unawaited(
         _pageController
             .animateToPage(
@@ -437,6 +581,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         pageIndex: 0,
       ),
       StatisticsScreen(
+        active: _currentIndex == 1,
         events: _events,
         onRefresh: () => _refreshEntries(force: true),
       ),
@@ -447,6 +592,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       ),
       TodoScreen(key: _todosKey, fabController: _fabController, pageIndex: 3),
       FilesScreen(key: _filesKey, fabController: _fabController, pageIndex: 4),
+      const PlannerScreen(),
     ];
 
     final navItems = [
@@ -474,6 +620,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         icon: const Icon(Icons.folder_copy_outlined),
         selectedIcon: const Icon(Icons.folder_copy),
         label: Text(l10n.navFiles),
+      ),
+      const NavigationRailDestination(
+        icon: Icon(Icons.dashboard_outlined),
+        selectedIcon: Icon(Icons.dashboard),
+        label: Text("计划"),
       ),
     ];
 
@@ -514,6 +665,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             activeIcon: const Icon(Icons.folder_copy),
             label: l10n.navFiles,
           ),
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.dashboard_outlined),
+            activeIcon: Icon(Icons.dashboard),
+            label: "计划",
+          ),
         ],
         body: PageView(
           controller: _pageController,
@@ -524,4 +680,14 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+class _InterfaceScale extends TextScaler {
+  const _InterfaceScale(this.system, this.percent);
+  final TextScaler system;
+  final int percent;
+  @override
+  double scale(double fontSize) => system.scale(fontSize) * percent / 100;
+  @override
+  double get textScaleFactor => scale(16) / 16;
 }

@@ -1,3 +1,4 @@
+import '../utils/record_day.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -30,7 +31,7 @@ class EventListScreen extends StatefulWidget {
   });
 
   final List<TimeEvent> events;
-  final void Function(TimeEvent) onAdd;
+  final Future<bool> Function(TimeEvent) onAdd;
   final Future<void> Function() onRefresh;
   final void Function(Set<String>) onDeleteSelected;
   final Future<void> Function() onPerformDelete;
@@ -149,9 +150,7 @@ class _EventListScreenState extends State<EventListScreen>
         widget.events
             .where(
               (event) =>
-                  event.addedAt.year == now.year &&
-                  event.addedAt.month == now.month &&
-                  event.addedAt.day == now.day &&
+                  RecordDay.of(event.addedAt) == RecordDay.of(now) &&
                   event.addedAt.isBefore(now),
             )
             .toList()
@@ -171,9 +170,7 @@ class _EventListScreenState extends State<EventListScreen>
   List<TimeEvent> get _todayEvents {
     final now = DateTime.now();
     return widget.events.where((event) {
-      return event.addedAt.year == now.year &&
-          event.addedAt.month == now.month &&
-          event.addedAt.day == now.day;
+      return RecordDay.of(event.addedAt) == RecordDay.of(now);
     }).toList();
   }
 
@@ -251,7 +248,14 @@ class _EventListScreenState extends State<EventListScreen>
                 },
                 onCancel: () => Navigator.of(sheetContext).pop(),
                 onSubmit: () async {
-                  final saved = await _submitAddEvent();
+                  if (_savingEntry) return;
+                  _savingEntry = true;
+                  final bool saved;
+                  try {
+                    saved = await _submitAddEvent();
+                  } finally {
+                    _savingEntry = false;
+                  }
                   if (saved && sheetContext.mounted) {
                     Navigator.of(sheetContext).pop();
                   }
@@ -264,6 +268,7 @@ class _EventListScreenState extends State<EventListScreen>
     );
   }
 
+  bool _savingEntry = false;
   Future<bool> _submitAddEvent() async {
     int hours = int.tryParse(_entryHoursController.text.trim()) ?? 0;
     int minutes = int.tryParse(_entryMinutesController.text.trim()) ?? 0;
@@ -321,9 +326,7 @@ class _EventListScreenState extends State<EventListScreen>
       recordMode: recordMode,
     );
 
-    widget.onAdd(newEvent);
-    await _loadAvailableTodos();
-    return true;
+    return widget.onAdd(newEvent);
   }
 
   Color _colorForEvent(TimeEvent event) {
@@ -331,13 +334,16 @@ class _EventListScreenState extends State<EventListScreen>
   }
 
   String _tagForEvent(TimeEvent event) {
-    return _lookups.tagForEvent(event, (key) => switch (key) {
-      'work' => context.l10n.work,
-      'study' => context.l10n.study,
-      'leisure' => context.l10n.leisure,
-      'noTag' => context.l10n.noTag,
-      _ => key,
-    });
+    return _lookups.tagForEvent(
+      event,
+      (key) => switch (key) {
+        'work' => context.l10n.work,
+        'study' => context.l10n.study,
+        'leisure' => context.l10n.leisure,
+        'noTag' => context.l10n.noTag,
+        _ => key,
+      },
+    );
   }
 
   String _formatDuration(int totalMinutes) => fmt.formatDuration(totalMinutes);
@@ -435,7 +441,7 @@ class _EventListScreenState extends State<EventListScreen>
             label: context.l10n.entriesTitle,
             value: '${_todayEvents.length}',
             icon: Icons.today_outlined,
-            accent: AppTheme.primary,
+            accent: AppTheme.resolve(context, AppTheme.primary),
           ),
         ),
         const SizedBox(width: 10),
@@ -444,7 +450,7 @@ class _EventListScreenState extends State<EventListScreen>
             label: context.l10n.duration,
             value: _formatCompactDuration(_todayMinutes),
             icon: Icons.timelapse,
-            accent: AppTheme.steel,
+            accent: AppTheme.resolve(context, AppTheme.steel),
           ),
         ),
       ],
@@ -491,7 +497,7 @@ class _EventListScreenState extends State<EventListScreen>
                   AppChip(
                     icon: Icons.timelapse,
                     label: event.displayDuration,
-                    color: AppTheme.steel,
+                    color: AppTheme.resolve(context, AppTheme.steel),
                   ),
                 ],
               ),
@@ -501,7 +507,7 @@ class _EventListScreenState extends State<EventListScreen>
                 child: SelectableText(
                   event.description,
                   style: theme.titleMedium?.copyWith(
-                    color: AppTheme.ink,
+                    color: AppTheme.resolve(context, AppTheme.ink),
                     fontWeight: FontWeight.w700,
                     height: 1.42,
                   ),
@@ -513,7 +519,9 @@ class _EventListScreenState extends State<EventListScreen>
                 child: SelectableText(
                   event.note.isEmpty ? context.l10n.noNoteAttached : event.note,
                   style: theme.bodyMedium?.copyWith(
-                    color: event.note.isEmpty ? AppTheme.faint : AppTheme.ink,
+                    color: event.note.isEmpty
+                        ? AppTheme.resolve(context, AppTheme.faint)
+                        : AppTheme.resolve(context, AppTheme.ink),
                     height: 1.5,
                     fontStyle: event.note.isEmpty
                         ? FontStyle.italic
@@ -556,7 +564,7 @@ class _EventListScreenState extends State<EventListScreen>
                         tooltip: context.l10n.clearSelection,
                         icon: Icons.close,
                         onPressed: widget.onToggleSelectionMode,
-                        color: AppTheme.danger,
+                        color: AppTheme.resolve(context, AppTheme.danger),
                       )
                     : QuietIconButton(
                         tooltip: context.l10n.settings,
@@ -576,6 +584,7 @@ class _EventListScreenState extends State<EventListScreen>
 
   @override
   Widget build(BuildContext context) {
+    RecordDay.watch(context);
     final selectedCount = widget.selectedIds.length;
     final desktop = isDesktopLayout(context);
 
@@ -622,7 +631,10 @@ class _EventListScreenState extends State<EventListScreen>
                                           icon: Icons.close,
                                           onPressed:
                                               widget.onToggleSelectionMode,
-                                          color: AppTheme.danger,
+                                          color: AppTheme.resolve(
+                                            context,
+                                            AppTheme.danger,
+                                          ),
                                         )
                                       : QuietIconButton(
                                           tooltip: context.l10n.settings,
@@ -694,14 +706,14 @@ class _AddEntrySheet extends StatelessWidget {
           Text(
             context.l10n.addEntry,
             style: theme.headlineSmall?.copyWith(
-              color: AppTheme.ink,
+              color: AppTheme.resolve(context, AppTheme.ink),
               fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 8),
           AppChip(
             icon: Icons.auto_awesome,
-            color: AppTheme.copper,
+            color: AppTheme.resolve(context, AppTheme.copper),
             label: suggestedLabel,
           ),
           const SizedBox(height: 12),
@@ -714,7 +726,7 @@ class _AddEntrySheet extends StatelessWidget {
                   Text(
                     context.l10n.taskTag,
                     style: theme.labelLarge?.copyWith(
-                      color: AppTheme.muted,
+                      color: AppTheme.resolve(context, AppTheme.muted),
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -805,7 +817,7 @@ class _AddEntrySheet extends StatelessWidget {
                       'Leave hours and minutes at 0 to record this as one count.',
                     ),
                     style: theme.bodySmall?.copyWith(
-                      color: AppTheme.muted,
+                      color: AppTheme.resolve(context, AppTheme.muted),
                       height: 1.35,
                     ),
                   ),
@@ -856,7 +868,7 @@ class _EntryDetailDialog extends StatelessWidget {
     final media = MediaQuery.sizeOf(context);
 
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
+      insetPadding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
       backgroundColor: Colors.transparent,
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -864,7 +876,7 @@ class _EntryDetailDialog extends StatelessWidget {
           maxHeight: media.height * 0.76,
         ),
         child: Material(
-          color: AppTheme.surface,
+          color: AppTheme.resolve(context, AppTheme.surface),
           surfaceTintColor: Colors.transparent,
           borderRadius: BorderRadius.circular(AppTheme.radiusSheet),
           clipBehavior: Clip.antiAlias,
@@ -894,7 +906,7 @@ class _EntryDetailDialog extends StatelessWidget {
                           Text(
                             context.l10n.entryDetail,
                             style: theme.titleLarge?.copyWith(
-                              color: AppTheme.ink,
+                              color: AppTheme.resolve(context, AppTheme.ink),
                               fontWeight: FontWeight.w800,
                             ),
                           ),
@@ -904,7 +916,7 @@ class _EntryDetailDialog extends StatelessWidget {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: theme.bodySmall?.copyWith(
-                              color: AppTheme.muted,
+                              color: AppTheme.resolve(context, AppTheme.muted),
                               height: 1.35,
                             ),
                           ),
@@ -917,12 +929,17 @@ class _EntryDetailDialog extends StatelessWidget {
                       onPressed: () => Navigator.of(context).pop(),
                       icon: const Icon(Icons.close),
                       style: IconButton.styleFrom(
-                        backgroundColor: AppTheme.raisedSurface,
+                        backgroundColor: AppTheme.resolve(
+                          context,
+                          AppTheme.raisedSurface,
+                        ),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(
                             AppTheme.radiusControl,
                           ),
-                          side: const BorderSide(color: AppTheme.border),
+                          side: BorderSide(
+                            color: AppTheme.resolve(context, AppTheme.border),
+                          ),
                         ),
                       ),
                     ),
@@ -942,12 +959,15 @@ class _EntryDetailDialog extends StatelessWidget {
                     AppChip(
                       icon: Icons.timelapse,
                       label: event.displayDuration,
-                      color: AppTheme.steel,
+                      color: AppTheme.resolve(context, AppTheme.steel),
                     ),
                   ],
                 ),
                 const SizedBox(height: 14),
-                Divider(color: AppTheme.border, height: 1),
+                Divider(
+                  color: AppTheme.resolve(context, AppTheme.border),
+                  height: 1,
+                ),
                 const SizedBox(height: 14),
                 Flexible(
                   child: SingleChildScrollView(
@@ -961,7 +981,7 @@ class _EntryDetailDialog extends StatelessWidget {
                           child: SelectableText(
                             event.description,
                             style: theme.titleMedium?.copyWith(
-                              color: AppTheme.ink,
+                              color: AppTheme.resolve(context, AppTheme.ink),
                               fontWeight: FontWeight.w700,
                               height: 1.42,
                             ),
@@ -974,11 +994,19 @@ class _EntryDetailDialog extends StatelessWidget {
                             width: double.infinity,
                             padding: const EdgeInsets.all(13),
                             decoration: BoxDecoration(
-                              color: AppTheme.raisedSurface,
-                              borderRadius: BorderRadius.circular(
-                                AppTheme.radiusCard,
+                              color: AppTheme.resolve(
+                                context,
+                                AppTheme.raisedSurface,
                               ),
-                              border: Border.all(color: AppTheme.border),
+                              borderRadius: BorderRadius.circular(
+                                AppTheme.cardRadius(context),
+                              ),
+                              border: Border.all(
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.border,
+                                ),
+                              ),
                             ),
                             child: SelectableText(
                               event.note.isEmpty
@@ -986,8 +1014,8 @@ class _EntryDetailDialog extends StatelessWidget {
                                   : event.note,
                               style: theme.bodyMedium?.copyWith(
                                 color: event.note.isEmpty
-                                    ? AppTheme.faint
-                                    : AppTheme.ink,
+                                    ? AppTheme.resolve(context, AppTheme.faint)
+                                    : AppTheme.resolve(context, AppTheme.ink),
                                 height: 1.48,
                                 fontStyle: event.note.isEmpty
                                     ? FontStyle.italic
@@ -1038,7 +1066,7 @@ class _DetailBlock extends StatelessWidget {
         Text(
           label.toUpperCase(),
           style: theme.labelSmall?.copyWith(
-            color: AppTheme.copper,
+            color: AppTheme.resolve(context, AppTheme.copper),
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -1066,17 +1094,24 @@ class _DetailMetaRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AppTheme.primarySoft.withValues(alpha: 0.58),
-        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+        color: AppTheme.resolve(
+          context,
+          AppTheme.primarySoft,
+        ).withValues(alpha: 0.58),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 17, color: AppTheme.primary),
+          Icon(
+            icon,
+            size: 17,
+            color: AppTheme.resolve(context, AppTheme.primary),
+          ),
           const SizedBox(width: 9),
           Text(
             label,
             style: theme.labelMedium?.copyWith(
-              color: AppTheme.primary,
+              color: AppTheme.resolve(context, AppTheme.primary),
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -1088,7 +1123,7 @@ class _DetailMetaRow extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.bodyMedium?.copyWith(
-                color: AppTheme.ink,
+                color: AppTheme.resolve(context, AppTheme.ink),
                 fontWeight: FontWeight.w700,
                 height: 1.25,
               ),
@@ -1137,13 +1172,17 @@ class _EntryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     return AnimatedContainer(
-      duration: AppTheme.fast,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppTheme.fast,
       curve: AppTheme.motionCurve,
       decoration: BoxDecoration(
-        color: selected ? color.withValues(alpha: 0.1) : AppTheme.surface,
-        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+        color: selected
+            ? color.withValues(alpha: 0.1)
+            : AppTheme.resolve(context, AppTheme.surface),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
         border: Border.all(
-          color: selected ? color : AppTheme.border,
+          color: selected ? color : AppTheme.resolve(context, AppTheme.border),
           width: selected ? 1.4 : 1,
         ),
         boxShadow: selected ? [] : AppTheme.cardShadow,
@@ -1151,9 +1190,9 @@ class _EntryCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
           child: Stack(
             children: [
               Positioned(
@@ -1203,7 +1242,10 @@ class _EntryCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(
                             AppTheme.radiusPill,
                           ),
-                          border: Border.all(color: AppTheme.surface, width: 2),
+                          border: Border.all(
+                            color: AppTheme.resolve(context, AppTheme.surface),
+                            width: 2,
+                          ),
                           boxShadow: [
                             BoxShadow(
                               color: color.withValues(alpha: 0.24),
@@ -1229,7 +1271,7 @@ class _EntryCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: theme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w900,
-                              color: AppTheme.ink,
+                              color: AppTheme.resolve(context, AppTheme.ink),
                               height: 1.18,
                             ),
                           ),
@@ -1280,12 +1322,12 @@ class _EntryCard extends StatelessWidget {
                         _EntryMetaPill(
                           icon: Icons.access_time_rounded,
                           label: _timeLabel,
-                          color: AppTheme.steel,
+                          color: AppTheme.resolve(context, AppTheme.steel),
                         ),
                         _EntryMetaPill(
                           icon: Icons.calendar_today_outlined,
                           label: _dateLabel,
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                         ),
                       ],
                     ),
@@ -1296,7 +1338,7 @@ class _EntryCard extends StatelessWidget {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.bodySmall?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           height: 1.3,
                           fontWeight: FontWeight.w600,
                         ),

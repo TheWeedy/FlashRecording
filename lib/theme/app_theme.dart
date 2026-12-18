@@ -9,16 +9,16 @@ class AppTheme {
   static const fontFallback = <String>[fontSongti, 'serif'];
   static const fontSansFallback = <String>[fontSongti, 'sans-serif'];
 
-  static const background = Color(0xFFF7F4EF);
+  static const background = Color(0xFFF4F5F8);
   static const surface = Color(0xFFFFFFFF);
-  static const raisedSurface = Color(0xFFFFFAF2);
-  static const ink = Color(0xFF182126);
-  static const muted = Color(0xFF687277);
-  static const faint = Color(0xFF9BA3A5);
-  static const border = Color(0xFFE7DED1);
-  static const primary = Color(0xFF256C6A);
-  static const primarySoft = Color(0xFFE7F4EF);
-  static const copper = Color(0xFFE37D50);
+  static const raisedSurface = Color(0xFFEFF1F5);
+  static const ink = Color(0xFF17191D);
+  static const muted = Color(0xFF5D626C);
+  static const faint = Color(0xFF656B75);
+  static const border = Color(0xFFD7DAE0);
+  static const primary = Color(0xFF215FDB);
+  static const primarySoft = Color(0xFFE6EEFF);
+  static const copper = Color(0xFFC06032);
   static const copperSoft = Color(0xFFFFECE0);
   static const steel = Color(0xFF4E6FB5);
   static const steelSoft = Color(0xFFEAF0FF);
@@ -28,9 +28,39 @@ class AppTheme {
   static const warning = Color(0xFFD49325);
   static const danger = Color(0xFFD35261);
 
-  static const radiusCard = 18.0;
-  static const radiusControl = 14.0;
-  static const radiusSheet = 24.0;
+  static Color resolve(BuildContext context, Color color) =>
+      Theme.of(context).brightness == Brightness.dark
+      ? (_dark[color] ?? color)
+      : color;
+  static final _dark = <Color, Color>{
+    background: Color(0xFF101114),
+    surface: Color(0xFF202227),
+    raisedSurface: Color(0xFF2B2E35),
+    ink: Color(0xFFF3F4F7),
+    muted: Color(0xFFC2C5CD),
+    faint: Color(0xFFB2BFBA),
+    border: Color(0xFF626873),
+    primary: Color(0xFF92B6FF),
+    primarySoft: Color(0xFF23385B),
+    copper: Color(0xFFFFAC83),
+    copperSoft: Color(0xFF49342C),
+    steel: Color(0xFFA4BFFF),
+    steelSoft: Color(0xFF29364D),
+    sunshine: Color(0xFFF3C84B),
+    sunshineSoft: Color(0xFF413A23),
+    danger: Color(0xFFFF99A2),
+    success: Color(0xFF85D7AC),
+    warning: Color(0xFFF4C275),
+  };
+  static double cardRadius(BuildContext context) {
+    final shape = Theme.of(context).cardTheme.shape;
+    return shape is RoundedRectangleBorder
+        ? shape.borderRadius.resolve(Directionality.of(context)).topLeft.x
+        : 13.2;
+  }
+
+  static const radiusControl = 16.0;
+  static const radiusSheet = 30.0;
   static const radiusPill = 999.0;
   static const pagePadding = 16.0;
   static const space1 = 6.0;
@@ -47,9 +77,9 @@ class AppTheme {
 
   static final cardShadow = <BoxShadow>[
     BoxShadow(
-      color: ink.withValues(alpha: 0.055),
-      blurRadius: 20,
-      offset: const Offset(0, 10),
+      color: ink.withValues(alpha: 0.035),
+      blurRadius: 12,
+      offset: const Offset(0, 4),
     ),
   ];
 
@@ -57,14 +87,32 @@ class AppTheme {
     BoxShadow(
       color: primary.withValues(alpha: 0.18),
       blurRadius: 22,
-      offset: const Offset(0, 10),
+      offset: const Offset(0, 4),
     ),
   ];
 
-  static ThemeData light() {
+  static ThemeData light({
+    bool dark = false,
+    bool still = false,
+    int cardRadiusPercent = 60,
+  }) {
+    Color tone(Color c) => dark ? _dark[c] ?? c : c;
+    final background = tone(AppTheme.background);
+    final surface = tone(AppTheme.surface);
+    final ink = tone(AppTheme.ink);
+    final muted = tone(AppTheme.muted);
+    final border = tone(AppTheme.border);
+    final primary = tone(AppTheme.primary);
+    final primarySoft = tone(AppTheme.primarySoft);
+    final raisedSurface = tone(AppTheme.raisedSurface);
+    final copper = tone(AppTheme.copper);
+    final danger = tone(AppTheme.danger);
+    final faint = tone(AppTheme.faint);
+    final onPrimary = dark ? const Color(0xff102322) : Colors.white;
+
     final scheme = ColorScheme.fromSeed(
       seedColor: primary,
-      brightness: Brightness.light,
+      brightness: dark ? Brightness.dark : Brightness.light,
       primary: primary,
       secondary: copper,
       surface: surface,
@@ -75,21 +123,32 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: background,
-      fontFamily: fontSerif,
+      fontFamily: fontSans,
     );
     final textTheme = _withFonts(base.textTheme);
 
     return base.copyWith(
+      splashFactory: still ? NoSplash.splashFactory : null,
+      pageTransitionsTheme: still
+          ? PageTransitionsTheme(
+              builders: {
+                for (final platform in TargetPlatform.values)
+                  platform: const _StillTransition(),
+              },
+            )
+          : null,
       textTheme: textTheme,
       primaryTextTheme: _withFonts(base.primaryTextTheme),
       appBarTheme: AppBarTheme(
         backgroundColor: background,
         foregroundColor: ink,
         centerTitle: false,
+        titleSpacing: 12,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         titleTextStyle: textTheme.titleLarge?.copyWith(
-          fontSize: 20,
+          fontSize: 22,
           fontWeight: FontWeight.w700,
           color: ink,
         ),
@@ -99,11 +158,14 @@ class AppTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(radiusCard),
-          side: const BorderSide(color: border),
+          borderRadius: BorderRadius.circular(22 * cardRadiusPercent / 100),
+          side: BorderSide(color: border),
         ),
       ),
       dialogTheme: DialogThemeData(
+        alignment: Alignment.bottomCenter,
+        insetPadding: const EdgeInsets.fromLTRB(12, 16, 12, 0),
+        constraints: const BoxConstraints(minWidth: 280, maxWidth: 560),
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
@@ -125,10 +187,10 @@ class AppTheme {
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusControl),
-          side: const BorderSide(color: border),
+          side: BorderSide(color: border),
         ),
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
+      bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         showDragHandle: true,
@@ -142,72 +204,120 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: surface,
-        labelStyle: const TextStyle(color: muted, fontWeight: FontWeight.w600),
-        hintStyle: const TextStyle(color: faint),
+        fillColor: raisedSurface,
+        labelStyle: TextStyle(color: muted, fontWeight: FontWeight.w600),
+        hintStyle: TextStyle(color: faint),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 12,
           vertical: 12,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(radiusControl),
-          borderSide: const BorderSide(color: border),
+          borderSide: BorderSide(color: border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(radiusControl),
-          borderSide: const BorderSide(color: border),
+          borderSide: BorderSide(color: border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(radiusControl),
-          borderSide: const BorderSide(color: primary, width: 1.4),
+          borderSide: BorderSide(color: primary, width: 1.4),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: Colors.white,
-          minimumSize: const Size(44, 42),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radiusControl),
-          ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
-        ),
+        style:
+            FilledButton.styleFrom(
+              backgroundColor: primary,
+              foregroundColor: onPrimary,
+              minimumSize: const Size(44, 46),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(radiusControl),
+              ),
+              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+            ).copyWith(
+              splashFactory: NoSplash.splashFactory,
+              foregroundBuilder: (context, states, child) => Transform.scale(
+                scale: !still && states.contains(WidgetState.pressed)
+                    ? 0.965
+                    : 1,
+                child: child,
+              ),
+              animationDuration: still
+                  ? Duration.zero
+                  : const Duration(milliseconds: 110),
+            ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          minimumSize: const Size(44, 42),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radiusControl),
-          ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
-        ),
+        style:
+            ElevatedButton.styleFrom(
+              backgroundColor: primary,
+              foregroundColor: onPrimary,
+              elevation: 0,
+              minimumSize: const Size(44, 46),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(radiusControl),
+              ),
+              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+            ).copyWith(
+              splashFactory: NoSplash.splashFactory,
+              foregroundBuilder: (context, states, child) => Transform.scale(
+                scale: !still && states.contains(WidgetState.pressed)
+                    ? 0.965
+                    : 1,
+                child: child,
+              ),
+              animationDuration: still
+                  ? Duration.zero
+                  : const Duration(milliseconds: 110),
+            ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: primary,
-          side: const BorderSide(color: border),
-          minimumSize: const Size(44, 42),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radiusControl),
-          ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
-        ),
+        style:
+            OutlinedButton.styleFrom(
+              foregroundColor: primary,
+              side: BorderSide(color: border),
+              minimumSize: const Size(44, 46),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(radiusControl),
+              ),
+              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+            ).copyWith(
+              splashFactory: NoSplash.splashFactory,
+              foregroundBuilder: (context, states, child) => Transform.scale(
+                scale: !still && states.contains(WidgetState.pressed)
+                    ? 0.965
+                    : 1,
+                child: child,
+              ),
+              animationDuration: still
+                  ? Duration.zero
+                  : const Duration(milliseconds: 110),
+            ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: primary,
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
-        ),
+        style:
+            TextButton.styleFrom(
+              foregroundColor: primary,
+              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+            ).copyWith(
+              splashFactory: NoSplash.splashFactory,
+              foregroundBuilder: (context, states, child) => Transform.scale(
+                scale: !still && states.contains(WidgetState.pressed)
+                    ? 0.965
+                    : 1,
+                child: child,
+              ),
+              animationDuration: still
+                  ? Duration.zero
+                  : const Duration(milliseconds: 110),
+            ),
       ),
-      floatingActionButtonTheme: const FloatingActionButtonThemeData(
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: primary,
-        foregroundColor: Colors.white,
+        foregroundColor: onPrimary,
         elevation: 0,
         focusElevation: 0,
         hoverElevation: 0,
@@ -218,7 +328,7 @@ class AppTheme {
           borderRadius: BorderRadius.all(Radius.circular(radiusControl)),
         ),
       ),
-      bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+      bottomNavigationBarTheme: BottomNavigationBarThemeData(
         backgroundColor: surface,
         selectedItemColor: primary,
         unselectedItemColor: muted,
@@ -231,10 +341,10 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         backgroundColor: ink,
         contentTextStyle: textTheme.bodyMedium?.copyWith(
-          color: Colors.white,
+          color: background,
           fontWeight: FontWeight.w600,
         ),
-        behavior: SnackBarBehavior.floating,
+        behavior: SnackBarBehavior.fixed,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusControl),
         ),
@@ -249,7 +359,7 @@ class AppTheme {
           foregroundColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.selected) ? primary : muted,
           ),
-          side: const WidgetStatePropertyAll(BorderSide(color: border)),
+          side: WidgetStatePropertyAll(BorderSide(color: border)),
           shape: WidgetStatePropertyAll(
             RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(radiusControl),
@@ -272,7 +382,7 @@ class AppTheme {
           color: primary,
           fontWeight: FontWeight.w900,
         ),
-        side: const BorderSide(color: border),
+        side: BorderSide(color: border),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusControl),
         ),
@@ -282,8 +392,8 @@ class AppTheme {
 
   static TextTheme _withFonts(TextTheme theme) {
     TextStyle? apply(TextStyle? style) => style?.copyWith(
-      fontFamily: fontSerif,
-      fontFamilyFallback: fontFallback,
+      fontFamily: fontSans,
+      fontFamilyFallback: const ["sans-serif"],
       letterSpacing: 0,
       color: style.color ?? ink,
     );
@@ -311,4 +421,16 @@ class AppTheme {
     fontFamilyFallback: fontSansFallback,
     letterSpacing: 0,
   );
+}
+
+class _StillTransition extends PageTransitionsBuilder {
+  const _StillTransition();
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => child;
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import 'page_fab.dart';
+import 'app_components.dart' show MiuixGlass;
 
 enum AppLayoutSize { mobile, tablet, desktop }
 
@@ -48,20 +49,21 @@ class ResponsiveScaffold extends StatelessWidget {
     final layoutSize = layoutSizeOf(context);
     if (layoutSize == AppLayoutSize.mobile) {
       return Scaffold(
+        extendBody: !MediaQuery.disableAnimationsOf(context),
         body: body,
         bottomNavigationBar: SafeArea(
           child: Container(
-            height: 70,
+            constraints: BoxConstraints(minHeight: 70),
             margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            decoration: BoxDecoration(
-              color: AppTheme.surface,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: AppTheme.border),
-              boxShadow: AppTheme.cardShadow,
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(22),
+            child: MiuixGlass(
+              radius: BorderRadius.circular(28),
               child: BottomNavigationBar(
+                type: BottomNavigationBarType.fixed,
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                selectedItemColor: AppTheme.resolve(context, AppTheme.primary),
+                unselectedItemColor: AppTheme.resolve(context, AppTheme.muted),
+                showUnselectedLabels: true,
                 currentIndex: currentIndex,
                 onTap: onDestinationSelected,
                 selectedFontSize: 12,
@@ -83,12 +85,19 @@ class ResponsiveScaffold extends StatelessWidget {
         children: [
           Container(
             decoration: BoxDecoration(
-              color: AppTheme.surface,
-              border: const Border(right: BorderSide(color: AppTheme.border)),
+              color: AppTheme.resolve(context, AppTheme.surface),
+              border: Border(
+                right: BorderSide(
+                  color: AppTheme.resolve(context, AppTheme.border),
+                ),
+              ),
               boxShadow: layoutSize == AppLayoutSize.desktop
                   ? [
                       BoxShadow(
-                        color: AppTheme.ink.withValues(alpha: 0.04),
+                        color: AppTheme.resolve(
+                          context,
+                          AppTheme.ink,
+                        ).withValues(alpha: 0.04),
                         blurRadius: 18,
                         offset: const Offset(8, 0),
                       ),
@@ -102,31 +111,31 @@ class ResponsiveScaffold extends StatelessWidget {
                   ? NavigationRailLabelType.all
                   : NavigationRailLabelType.selected,
               minWidth: layoutSize == AppLayoutSize.desktop ? 84 : 68,
-              backgroundColor: AppTheme.surface,
-              indicatorColor: AppTheme.primarySoft,
+              backgroundColor: AppTheme.resolve(context, AppTheme.surface),
+              indicatorColor: AppTheme.resolve(context, AppTheme.primarySoft),
               indicatorShape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(AppTheme.radiusControl),
               ),
-              selectedIconTheme: const IconThemeData(
-                color: AppTheme.primary,
+              selectedIconTheme: IconThemeData(
+                color: AppTheme.resolve(context, AppTheme.primary),
                 size: 23,
               ),
-              unselectedIconTheme: const IconThemeData(
-                color: AppTheme.muted,
+              unselectedIconTheme: IconThemeData(
+                color: AppTheme.resolve(context, AppTheme.muted),
                 size: 22,
               ),
               selectedLabelTextStyle: AppTheme.operationText(
-                const TextStyle(
-                  color: AppTheme.primary,
+                TextStyle(
+                  color: AppTheme.resolve(context, AppTheme.primary),
                   fontWeight: FontWeight.w800,
-                  fontSize: 11,
+                  fontSize: 13,
                 ),
               ),
               unselectedLabelTextStyle: AppTheme.operationText(
-                const TextStyle(
-                  color: AppTheme.muted,
+                TextStyle(
+                  color: AppTheme.resolve(context, AppTheme.muted),
                   fontWeight: FontWeight.w600,
-                  fontSize: 11,
+                  fontSize: 13,
                 ),
               ),
               leading: Padding(
@@ -135,9 +144,11 @@ class ResponsiveScaffold extends StatelessWidget {
                   width: 42,
                   height: 42,
                   decoration: BoxDecoration(
-                    color: AppTheme.surface,
+                    color: AppTheme.resolve(context, AppTheme.surface),
                     borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                    border: Border.all(color: AppTheme.border),
+                    border: Border.all(
+                      color: AppTheme.resolve(context, AppTheme.border),
+                    ),
                     boxShadow: AppTheme.liftShadow,
                   ),
                   clipBehavior: Clip.antiAlias,
@@ -223,8 +234,10 @@ class SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppTheme.border)),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
+        ),
       ),
       child: Padding(
         padding: const EdgeInsets.only(bottom: 12),
@@ -240,7 +253,7 @@ class SectionHeader extends StatelessWidget {
                       eyebrow.toUpperCase(),
                       style: AppTheme.operationText(
                         theme.labelSmall?.copyWith(
-                          color: AppTheme.primary,
+                          color: AppTheme.resolve(context, AppTheme.primary),
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -252,7 +265,7 @@ class SectionHeader extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.titleLarge?.copyWith(
-                      color: AppTheme.ink,
+                      color: AppTheme.resolve(context, AppTheme.ink),
                       fontWeight: FontWeight.w800,
                       height: 1.06,
                     ),
@@ -265,7 +278,7 @@ class SectionHeader extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: AppTheme.operationText(
                         theme.bodySmall?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           height: 1.35,
                           fontWeight: FontWeight.w600,
                         ),
@@ -282,7 +295,7 @@ class SectionHeader extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: AppTheme.operationText(
                         theme.bodySmall?.copyWith(
-                          color: AppTheme.muted,
+                          color: AppTheme.resolve(context, AppTheme.muted),
                           height: 1.2,
                           fontWeight: FontWeight.w700,
                         ),
@@ -295,7 +308,9 @@ class SectionHeader extends StatelessWidget {
             if (trailing != null) ...[
               const SizedBox(width: 10),
               AnimatedSwitcher(
-                duration: AppTheme.medium,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : AppTheme.medium,
                 switchInCurve: AppTheme.motionCurve,
                 switchOutCurve: Curves.easeInCubic,
                 transitionBuilder: (child, animation) {
@@ -344,15 +359,15 @@ class SyncActionButton extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.sync),
-      color: AppTheme.primary,
+      color: AppTheme.resolve(context, AppTheme.primary),
       constraints: const BoxConstraints.tightFor(width: 40, height: 40),
       padding: EdgeInsets.zero,
       iconSize: 19,
       style: IconButton.styleFrom(
-        backgroundColor: AppTheme.surface,
+        backgroundColor: AppTheme.resolve(context, AppTheme.surface),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
-          side: const BorderSide(color: AppTheme.border),
+          side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
         ),
       ),
     );

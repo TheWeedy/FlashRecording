@@ -167,7 +167,9 @@ class ContextualActionFab extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           AnimatedSwitcher(
-            duration: AppTheme.medium,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : AppTheme.medium,
             switchInCurve: AppTheme.motionCurve,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) {
@@ -206,7 +208,9 @@ class ContextualActionFab extends StatelessWidget {
             ),
           ),
           AnimatedSwitcher(
-            duration: AppTheme.medium,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : AppTheme.medium,
             switchInCurve: AppTheme.motionCurve,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) {
@@ -260,7 +264,9 @@ class _ContextualMainFab extends StatelessWidget {
       heroTag: 'app-contextual-fab',
       tooltip: tooltip,
       onPressed: onPressed,
-      backgroundColor: isDestructive ? AppTheme.danger : null,
+      backgroundColor: isDestructive
+          ? AppTheme.resolve(context, AppTheme.danger)
+          : null,
       child: Icon(icon, size: 25),
     );
   }
@@ -283,9 +289,11 @@ class _ContextualSmallFab extends StatelessWidget {
           if (action.label != null) ...[
             DecoratedBox(
               decoration: BoxDecoration(
-                color: AppTheme.surface,
+                color: AppTheme.resolve(context, AppTheme.surface),
                 borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                border: Border.all(color: AppTheme.border),
+                border: Border.all(
+                  color: AppTheme.resolve(context, AppTheme.border),
+                ),
                 boxShadow: AppTheme.cardShadow,
               ),
               child: Padding(
@@ -296,7 +304,7 @@ class _ContextualSmallFab extends StatelessWidget {
                 child: Text(
                   action.label!,
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: AppTheme.ink,
+                    color: AppTheme.resolve(context, AppTheme.ink),
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -317,11 +325,15 @@ class _ContextualSmallFab extends StatelessWidget {
                   width: 58,
                   height: 58,
                   decoration: BoxDecoration(
-                    color: action.backgroundColor ?? AppTheme.surface,
+                    color:
+                        action.backgroundColor ??
+                        AppTheme.resolve(context, AppTheme.surface),
                     borderRadius: BorderRadius.circular(AppTheme.radiusControl),
                     border: Border.all(
-                      color: (action.foregroundColor ?? AppTheme.primary)
-                          .withValues(alpha: 0.36),
+                      color:
+                          (action.foregroundColor ??
+                                  AppTheme.resolve(context, AppTheme.primary))
+                              .withValues(alpha: 0.36),
                       width: 1.2,
                     ),
                     boxShadow: AppTheme.cardShadow,
@@ -329,10 +341,15 @@ class _ContextualSmallFab extends StatelessWidget {
                   child: Icon(
                     action.icon,
                     size: 25,
-                    color: action.foregroundColor ?? AppTheme.primary,
+                    color:
+                        action.foregroundColor ??
+                        AppTheme.resolve(context, AppTheme.primary),
                     shadows: [
                       Shadow(
-                        color: AppTheme.surface.withValues(alpha: 0.9),
+                        color: AppTheme.resolve(
+                          context,
+                          AppTheme.surface,
+                        ).withValues(alpha: 0.9),
                         blurRadius: 2,
                       ),
                     ],

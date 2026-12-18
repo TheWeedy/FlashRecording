@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../models/note_item.dart';
@@ -18,9 +19,50 @@ class NotePersistenceService {
     return _loadNotes(archived: true);
   }
 
-  Future<void> upsertNote(NoteItem note) async {
+  static const _stacksSql =
+      'CREATE TABLE stacks(id TEXT PRIMARY KEY, document TEXT NOT NULL, history TEXT NOT NULL)';
+  Future<Database> _backup() async {
+    return openDatabase(
+      p.join(
+        p.dirname((await LocalDatabase.instance.database).path),
+        'diary_backup.db',
+      ),
+      version: 2,
+      onUpgrade: (db, old, _) => db.execute(_stacksSql),
+      onCreate: (db, _) async {
+        await db.execute(_stacksSql);
+        await db.execute(
+          'CREATE TABLE versions (id TEXT NOT NULL, updated_at TEXT NOT NULL, title TEXT, delta_json TEXT, created_at TEXT, plain_text_preview TEXT, archived_at TEXT, PRIMARY KEY(id, updated_at))',
+        );
+      },
+    );
+  }
+
+  Future<String?> editorHistory(NoteItem note) async {
+    final rows = await (await _backup()).query(
+      'stacks',
+      columns: ['history'],
+      where: 'id=? AND document=?',
+      whereArgs: [note.id, note.deltaJson],
+    );
+    return rows.isEmpty ? null : rows.first['history'] as String?;
+  }
+
+  Future<List<Map<String, Object?>>> versions(String id) async =>
+      (await _backup()).query(
+        'versions',
+        where: 'id=?',
+        whereArgs: [id],
+        orderBy: 'updated_at DESC',
+        limit: 20,
+      );
+  Future<void> upsertNote(
+    NoteItem note, {
+    String? history,
+    bool checkpoint = false,
+  }) async {
     final db = await LocalDatabase.instance.database;
-    await db.insert('notes', {
+    final row = <String, Object?>{
       'id': note.id,
       'title': note.title,
       'delta_json': note.deltaJson,
@@ -28,7 +70,45 @@ class NotePersistenceService {
       'created_at': note.createdAt.toIso8601String(),
       'updated_at': note.updatedAt.toIso8601String(),
       'archived_at': note.archivedAt?.toIso8601String(),
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    };
+    await db.insert('notes', row, conflictAlgorithm: ConflictAlgorithm.replace);
+    // Independent local recovery store: retain the last 20 distinct checkpoints per entry.
+    final backup = await _backup();
+    await backup.transaction((txn) async {
+      if (history != null) {
+        await txn.insert('stacks', {
+          'id': note.id,
+          'document': note.deltaJson,
+          'history': history,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      final last = await txn.query(
+        'versions',
+        where: 'id=?',
+        whereArgs: [note.id],
+        orderBy: 'updated_at DESC',
+        limit: 1,
+      );
+      if (last.isNotEmpty &&
+          (last.first['delta_json'] == note.deltaJson &&
+                  last.first['title'] == note.title ||
+              !checkpoint &&
+                  note.updatedAt.difference(
+                        DateTime.parse(last.first['updated_at'] as String),
+                      ) <
+                      const Duration(minutes: 5))) {
+        return;
+      }
+      await txn.insert(
+        'versions',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.rawDelete(
+        'DELETE FROM versions WHERE id = ? AND updated_at NOT IN (SELECT updated_at FROM versions WHERE id = ? ORDER BY updated_at DESC LIMIT 20)',
+        [note.id, note.id],
+      );
+    });
     await _deletedRecordService.clearDeletion(
       entityType: DeletedRecordService.entityNote,
       entityId: note.id,

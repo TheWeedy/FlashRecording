@@ -14,6 +14,12 @@
 
 ![Record My Time overview](assets/readme_overview.png)
 
+## 7.0 正式版
+
+[下载安装包](https://github.com/TheWeedy/FlashRecording/releases/tag/V7.0) · [查看更新日志与升级说明](CHANGELOG.md)
+
+新增四象限任务、习惯打卡和 Android / macOS 桌面小部件。笔记支持一键整理 AI 回复、表格与公式，以及导出 PNG 和 PDF。
+
 ## 项目定位
 
 Record My Time 不是单纯的打卡工具。它把“今天做了什么”“这些事情属于哪个长期方向”“过程里产生了哪些笔记和材料”“这些材料能否被重新检索和总结”放在同一个本地优先的工作流里。
@@ -32,6 +38,7 @@ Record My Time 不是单纯的打卡工具。它把“今天做了什么”“�
 
 | 模块 | 已实现功能 |
 | --- | --- |
+| 计划 | 四象限、重复任务、习惯打卡、心情与心得、提醒、桌面小部件。 |
 | 时间记录 | 新增记录、记录时长或次数、关联任务标签、填写备注、查看今日概览、长按选择并批量删除。 |
 | 任务标签 | 创建标签、选择颜色、重命名、调整顺序、归档、恢复、提醒、AI 计划建议。 |
 | 统计洞察 | 日/周视图、日期选择、总记录数、总时长、标签占比饼图、时间线、AI 复盘建议。 |
@@ -54,7 +61,8 @@ Record My Time 不是单纯的打卡工具。它把“今天做了什么”“�
 3. 笔记：富文本笔记本。
 4. 任务：任务标签管理。
 5. 文件：本地知识库。
-6. 设置：同步、语言和 AI 配置。
+6. 计划：四象限和习惯打卡。
+7. 设置：同步、语言和 AI 配置。
 
 ## 时间记录
 
@@ -406,7 +414,7 @@ macOS 可构建桌面版本，但有几个注意事项：
 
 - PocketBase 同步需要 entitlement 开启 `com.apple.security.network.client`。
 - 通知权限不会自动授予，需要用户确认。
-- SQLite 使用原生 sqflite，不需要 FFI 初始化。
+- SQLite 使用 sqflite_common_ffi。小部件通过内置 XPC 服务读取任务摘要。
 - 构建需要完整 Xcode，而不只是 Command Line Tools。
 
 ## 设计语言
@@ -505,10 +513,10 @@ flutter run -d macos
 flutter build apk
 ```
 
-构建 macOS：
+构建 macOS 本地临时签名安装包（Apple 芯片，macOS 14+）：
 
 ```bash
-flutter build macos
+bash tool/package_macos_local.sh
 ```
 
 ## 版本管理
@@ -523,7 +531,7 @@ lib/app_info.dart appVersion = 'X.Y'
 当前应用展示版本：
 
 ```text
-6.0
+7.0
 ```
 
 ## 开发约定
@@ -548,5 +556,5 @@ flutter build apk
 
 - `flutter analyze` 通过。
 - `flutter build apk` 可生成 release APK。
-- 当前没有有效测试套件；`flutter test` 可以运行，但项目没有配置有意义的自动化测试。
+- `flutter test` 覆盖计划同步、换日、桌面小部件数据、笔记排版和导出等功能。
 - 构建时可能出现 Flutter 对 Gradle/Kotlin 未来版本兼容性的提醒，当前不影响 APK 产出。

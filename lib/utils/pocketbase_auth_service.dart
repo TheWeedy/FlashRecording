@@ -51,12 +51,24 @@ class PocketBaseUserNotFoundException extends PocketBaseAuthException {
 class PocketBaseAuthService {
   static const _authStoreKey = 'pb_auth';
 
-  Future<PocketBase> createClient(String serverUrl) async {
+  Future<PocketBase> createClient(String serverUrl, {String? username}) async {
     final normalizedUrl = normalizeServerUrl(serverUrl);
+    final normalizedUsername = username?.trim().toLowerCase() ?? '';
+    final authStoreKey = normalizedUsername.isEmpty
+        ? _authStoreKey
+        : _scopedAuthStoreKey(normalizedUrl, normalizedUsername);
     final prefs = await SharedPreferences.getInstance();
+    final initial =
+        prefs.getString(authStoreKey) ?? prefs.getString(_authStoreKey);
     final authStore = AsyncAuthStore(
-      save: (String data) async => prefs.setString(_authStoreKey, data),
-      initial: prefs.getString(_authStoreKey),
+      save: (String data) async {
+        await prefs.setString(authStoreKey, data);
+        if (authStoreKey != _authStoreKey) {
+          await prefs.remove(_authStoreKey);
+        }
+      },
+      clear: () async => prefs.remove(authStoreKey),
+      initial: initial,
     );
     return PocketBase(normalizedUrl, authStore: authStore);
   }
@@ -70,23 +82,38 @@ class PocketBaseAuthService {
       );
     }
 
-    final pb = await createClient(settings.serverUrl);
+    final pb = await createClient(
+      settings.serverUrl,
+      username: settings.username,
+    );
     final record = pb.authStore.record;
     final username = settings.username.trim();
-    if (pb.authStore.isValid && !_recordMatchesUsername(record, username)) {
-      pb.authStore.clear();
+
+    if (_isAuthStoreValid(pb.authStore) &&
+        _recordMatchesUsername(record, username)) {
+      return PocketBaseSession(
+        serverUrl: normalizeServerUrl(settings.serverUrl),
+        username: username,
+        userId: record?.id,
+        isLoggedIn: true,
+      );
+    }
+
+    try {
+      final result = await login(settings);
+      return PocketBaseSession(
+        serverUrl: result.serverUrl,
+        username: result.username,
+        userId: result.userId,
+        isLoggedIn: true,
+      );
+    } on PocketBaseAuthException {
       return PocketBaseSession(
         serverUrl: normalizeServerUrl(settings.serverUrl),
         username: username,
         isLoggedIn: false,
       );
     }
-    return PocketBaseSession(
-      serverUrl: normalizeServerUrl(settings.serverUrl),
-      username: username,
-      userId: record?.id,
-      isLoggedIn: pb.authStore.isValid,
-    );
   }
 
   Future<PocketBaseAuthResult> login(SyncSettings settings) async {
@@ -100,7 +127,7 @@ class PocketBaseAuthService {
       );
     }
 
-    final pb = await createClient(normalizedUrl);
+    final pb = await createClient(normalizedUrl, username: username);
     final identity = identityFromUsername(username);
 
     try {
@@ -121,7 +148,7 @@ class PocketBaseAuthService {
     final normalizedUrl = normalizeServerUrl(settings.serverUrl);
     final username = settings.username.trim();
     final password = settings.password;
-    final pb = await createClient(normalizedUrl);
+    final pb = await createClient(normalizedUrl, username: username);
     final identity = identityFromUsername(username);
 
     try {
@@ -147,9 +174,11 @@ class PocketBaseAuthService {
     }
   }
 
-  Future<void> logout(String serverUrl) async {
-    final pb = await createClient(serverUrl);
+  Future<void> logout(String serverUrl, {String? username}) async {
+    final pb = await createClient(serverUrl, username: username);
     pb.authStore.clear();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_authStoreKey);
   }
 
   String normalizeServerUrl(String value) {
@@ -185,6 +214,20 @@ class PocketBaseAuthService {
         .toLowerCase();
     final normalizedUsername = username.trim().toLowerCase();
     return email == expectedEmail || recordUsername == normalizedUsername;
+  }
+
+  String _scopedAuthStoreKey(String serverUrl, String username) {
+    final serverPart = Uri.encodeComponent(serverUrl.toLowerCase());
+    final userPart = Uri.encodeComponent(username);
+    return '$_authStoreKey::$serverPart::$userPart';
+  }
+
+  bool _isAuthStoreValid(AuthStore authStore) {
+    try {
+      return authStore.isValid;
+    } catch (_) {
+      return false;
+    }
   }
 
   PocketBaseAuthException _mapLoginException(ClientException error) {

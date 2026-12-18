@@ -1,3 +1,4 @@
+import '../features/planner/planner_schema.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -7,8 +8,12 @@ class LocalDatabase {
   static final LocalDatabase instance = LocalDatabase._();
 
   static const _databaseName = 'record_my_time.db';
-  static const _databaseVersion = 11;
+  static const _databaseVersion = 14;
 
+  static const _mediaTable =
+      'CREATE TABLE IF NOT EXISTS note_media_chunks(id TEXT PRIMARY KEY, bytes BLOB NOT NULL)';
+  static const _plannerTable =
+      'CREATE TABLE planner_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)';
   Database? _database;
 
   Future<String> get databasePath async {
@@ -27,8 +32,14 @@ class LocalDatabase {
       version: _databaseVersion,
       onCreate: (db, version) async {
         await _createTables(db);
+        await db.execute(_mediaTable);
+        await db.execute(_plannerTable);
+        await createPlannerSyncSchema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 13) await db.execute(_plannerTable);
+        if (oldVersion < 14) await createPlannerSyncSchema(db);
+        if (oldVersion < 12) await db.execute(_mediaTable);
         if (oldVersion < 2) {
           await db.execute('''
             CREATE TABLE todo_items (

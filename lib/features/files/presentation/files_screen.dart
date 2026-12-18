@@ -64,7 +64,6 @@ class FilesScreenState extends State<FilesScreen>
   void initState() {
     super.initState();
     _load();
-    unawaited(refreshFromCloud(force: false));
   }
 
   @override
@@ -93,8 +92,11 @@ class FilesScreenState extends State<FilesScreen>
                 icon: Icons.psychology_outlined,
                 tooltip: context.l10n.askSelectedFiles,
                 onPressed: _showSelectedFilesAiChat,
-                backgroundColor: AppTheme.sunshineSoft,
-                foregroundColor: AppTheme.warning,
+                backgroundColor: AppTheme.resolve(
+                  context,
+                  AppTheme.sunshineSoft,
+                ),
+                foregroundColor: AppTheme.resolve(context, AppTheme.warning),
               ),
               ContextualFabAction(
                 icon: showingArchive
@@ -307,7 +309,7 @@ class FilesScreenState extends State<FilesScreen>
               icon: Icons.library_add_outlined,
               title: context.l10n.addToFiles,
               description: context.l10n.filesDescription,
-              accent: AppTheme.primary,
+              accent: AppTheme.resolve(context, AppTheme.primary),
             ),
             const SizedBox(height: AppTheme.space3),
             AppActionTile(
@@ -324,7 +326,7 @@ class FilesScreenState extends State<FilesScreen>
               icon: Icons.notes_outlined,
               title: context.l10n.addText,
               subtitle: context.l10n.addTextSubtitle,
-              accent: AppTheme.copper,
+              accent: AppTheme.resolve(context, AppTheme.copper),
               onTap: () {
                 Navigator.of(context).pop();
                 unawaited(_showAddTextDialog());
@@ -335,7 +337,7 @@ class FilesScreenState extends State<FilesScreen>
               icon: Icons.attach_file,
               title: context.l10n.addFiles,
               subtitle: context.l10n.addFilesSubtitle,
-              accent: AppTheme.steel,
+              accent: AppTheme.resolve(context, AppTheme.steel),
               onTap: () {
                 Navigator.of(context).pop();
                 unawaited(_pickFiles());
@@ -346,7 +348,7 @@ class FilesScreenState extends State<FilesScreen>
               icon: Icons.new_label_outlined,
               title: context.l10n.addTags,
               subtitle: context.l10n.addTagsSubtitle,
-              accent: AppTheme.success,
+              accent: AppTheme.resolve(context, AppTheme.success),
               onTap: () {
                 Navigator.of(context).pop();
                 unawaited(_showTagManager());
@@ -363,7 +365,7 @@ class FilesScreenState extends State<FilesScreen>
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(context.l10n.addWebpage),
           content: TextField(
             controller: controller,
@@ -401,7 +403,7 @@ class FilesScreenState extends State<FilesScreen>
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(context.l10n.addText),
           content: SizedBox(
             width: 420,
@@ -504,10 +506,7 @@ class FilesScreenState extends State<FilesScreen>
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return Dialog(
-              insetPadding: const EdgeInsets.symmetric(
-                horizontal: 18,
-                vertical: 28,
-              ),
+              insetPadding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
               backgroundColor: Colors.transparent,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
@@ -515,7 +514,7 @@ class FilesScreenState extends State<FilesScreen>
                   maxHeight: MediaQuery.sizeOf(context).height * 0.78,
                 ),
                 child: Material(
-                  color: AppTheme.surface,
+                  color: AppTheme.resolve(context, AppTheme.surface),
                   surfaceTintColor: Colors.transparent,
                   borderRadius: BorderRadius.circular(AppTheme.radiusSheet),
                   clipBehavior: Clip.antiAlias,
@@ -532,12 +531,18 @@ class FilesScreenState extends State<FilesScreen>
                               width: 42,
                               height: 42,
                               decoration: BoxDecoration(
-                                color: AppTheme.primarySoft,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.primarySoft,
+                                ),
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.sell_outlined,
-                                color: AppTheme.primary,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.primary,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -551,7 +556,10 @@ class FilesScreenState extends State<FilesScreen>
                                         .textTheme
                                         .titleLarge
                                         ?.copyWith(
-                                          color: AppTheme.ink,
+                                          color: AppTheme.resolve(
+                                            context,
+                                            AppTheme.ink,
+                                          ),
                                           fontWeight: FontWeight.w800,
                                         ),
                                   ),
@@ -562,7 +570,10 @@ class FilesScreenState extends State<FilesScreen>
                                     overflow: TextOverflow.ellipsis,
                                     style: Theme.of(context).textTheme.bodySmall
                                         ?.copyWith(
-                                          color: AppTheme.muted,
+                                          color: AppTheme.resolve(
+                                            context,
+                                            AppTheme.muted,
+                                          ),
                                           height: 1.35,
                                         ),
                                   ),
@@ -574,13 +585,19 @@ class FilesScreenState extends State<FilesScreen>
                               onPressed: () => Navigator.of(context).pop(),
                               icon: const Icon(Icons.close),
                               style: IconButton.styleFrom(
-                                backgroundColor: AppTheme.raisedSurface,
+                                backgroundColor: AppTheme.resolve(
+                                  context,
+                                  AppTheme.raisedSurface,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(
                                     AppTheme.radiusControl,
                                   ),
-                                  side: const BorderSide(
-                                    color: AppTheme.border,
+                                  side: BorderSide(
+                                    color: AppTheme.resolve(
+                                      context,
+                                      AppTheme.border,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -623,7 +640,10 @@ class FilesScreenState extends State<FilesScreen>
                           ],
                         ),
                         const SizedBox(height: 12),
-                        Divider(color: AppTheme.border, height: 1),
+                        Divider(
+                          color: AppTheme.resolve(context, AppTheme.border),
+                          height: 1,
+                        ),
                         const SizedBox(height: 12),
                         Flexible(
                           child: tags.isEmpty
@@ -756,10 +776,7 @@ class FilesScreenState extends State<FilesScreen>
             }
 
             return Dialog(
-              insetPadding: const EdgeInsets.symmetric(
-                horizontal: 18,
-                vertical: 28,
-              ),
+              insetPadding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: 520,
@@ -777,12 +794,18 @@ class FilesScreenState extends State<FilesScreen>
                             width: 42,
                             height: 42,
                             decoration: BoxDecoration(
-                              color: AppTheme.primarySoft,
+                              color: AppTheme.resolve(
+                                context,
+                                AppTheme.primarySoft,
+                              ),
                               borderRadius: BorderRadius.circular(999),
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.sell_outlined,
-                              color: AppTheme.primary,
+                              color: AppTheme.resolve(
+                                context,
+                                AppTheme.primary,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -791,7 +814,10 @@ class FilesScreenState extends State<FilesScreen>
                               context.l10n.manageTags,
                               style: Theme.of(context).textTheme.titleLarge
                                   ?.copyWith(
-                                    color: AppTheme.ink,
+                                    color: AppTheme.resolve(
+                                      context,
+                                      AppTheme.ink,
+                                    ),
                                     fontWeight: FontWeight.w800,
                                   ),
                             ),
@@ -826,7 +852,10 @@ class FilesScreenState extends State<FilesScreen>
                         ],
                       ),
                       const SizedBox(height: 14),
-                      Divider(color: AppTheme.border, height: 1),
+                      Divider(
+                        color: AppTheme.resolve(context, AppTheme.border),
+                        height: 1,
+                      ),
                       const SizedBox(height: 8),
                       Flexible(
                         child: tags.isEmpty
@@ -870,7 +899,10 @@ class FilesScreenState extends State<FilesScreen>
                                           ),
                                           IconButton(
                                             tooltip: context.l10n.deleteTag,
-                                            color: AppTheme.danger,
+                                            color: AppTheme.resolve(
+                                              context,
+                                              AppTheme.danger,
+                                            ),
                                             onPressed: () async {
                                               await _deleteTag(tag);
                                               tags = await _service.loadTags();
@@ -904,7 +936,7 @@ class FilesScreenState extends State<FilesScreen>
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(context.l10n.rename),
           content: TextField(
             controller: controller,
@@ -950,7 +982,7 @@ class FilesScreenState extends State<FilesScreen>
     final shouldDelete =
         await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => MiuixPrompt(
             title: Text(context.l10n.deleteTagTitle(tag.name)),
             content: Text(context.l10n.deleteTagBody),
             actions: [
@@ -1017,7 +1049,7 @@ class FilesScreenState extends State<FilesScreen>
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
+        return MiuixPrompt(
           title: Text(context.l10n.renameFile),
           content: TextField(
             controller: controller,
@@ -1132,7 +1164,7 @@ class FilesScreenState extends State<FilesScreen>
                     icon: Icons.auto_awesome_outlined,
                     title: context.l10n.aiTitleFiles,
                     description: context.l10n.aiTitleFilesBody,
-                    accent: AppTheme.warning,
+                    accent: AppTheme.resolve(context, AppTheme.warning),
                   ),
                   const SizedBox(height: 14),
                   AppPanel(
@@ -1201,7 +1233,7 @@ class FilesScreenState extends State<FilesScreen>
     final shouldDelete =
         await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => MiuixPrompt(
             title: Text(context.l10n.deleteSelectedFiles),
             content: Text(context.l10n.deleteFilesMessage(idList.length)),
             actions: [
@@ -1454,19 +1486,19 @@ class FilesScreenState extends State<FilesScreen>
                     AppChip(
                       icon: _iconForKind(item.kind),
                       label: item.kind.label,
-                      color: AppTheme.primary,
+                      color: AppTheme.resolve(context, AppTheme.primary),
                     ),
                     AppChip(
                       icon: Icons.update,
                       label: context.l10n.updatedAt(
                         _formatDateTime(item.updatedAt),
                       ),
-                      color: AppTheme.steel,
+                      color: AppTheme.resolve(context, AppTheme.steel),
                     ),
                     for (final tag in item.tags)
                       AppChip(
                         label: tag.name,
-                        color: AppTheme.steel,
+                        color: AppTheme.resolve(context, AppTheme.steel),
                         icon: Icons.sell_outlined,
                         maxWidth: 160,
                       ),
@@ -1478,7 +1510,7 @@ class FilesScreenState extends State<FilesScreen>
                       ? '${item.kind.label} item'
                       : item.plainTextPreview,
                   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    color: AppTheme.ink,
+                    color: AppTheme.resolve(context, AppTheme.ink),
                     height: 1.5,
                   ),
                 ),
@@ -1625,7 +1657,7 @@ class FilesScreenState extends State<FilesScreen>
                             ? _filesHeaderMeta()
                             : l10n.filesDescription,
                         showContext: false,
-                        showCompactMeta: selectedCount == 0,
+                        showCompactMeta: true,
                         trailing: selectedCount == 0
                             ? QuietIconButton(
                                 icon: Icons.auto_awesome_outlined,
@@ -1712,14 +1744,18 @@ class FilesScreenState extends State<FilesScreen>
         delay: Duration(milliseconds: 25 * (index > 8 ? 8 : index)),
         child: AppPanel(
           padding: EdgeInsets.zero,
-          color: selected ? AppTheme.primarySoft : AppTheme.surface,
-          borderColor: selected ? AppTheme.primary : AppTheme.border,
+          color: selected
+              ? AppTheme.resolve(context, AppTheme.primarySoft)
+              : AppTheme.resolve(context, AppTheme.surface),
+          borderColor: selected
+              ? AppTheme.resolve(context, AppTheme.primary)
+              : AppTheme.resolve(context, AppTheme.border),
           child: InkWell(
             onTap: isSelectionMode
                 ? () => _toggleSelection(item.id)
                 : () => _openItem(item),
             onLongPress: () => _toggleSelection(item.id),
-            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+            borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
               child: Row(
@@ -1742,8 +1778,14 @@ class FilesScreenState extends State<FilesScreen>
                               height: 46,
                               decoration: BoxDecoration(
                                 color: archived
-                                    ? AppTheme.copperSoft
-                                    : AppTheme.primarySoft,
+                                    ? AppTheme.resolve(
+                                        context,
+                                        AppTheme.copperSoft,
+                                      )
+                                    : AppTheme.resolve(
+                                        context,
+                                        AppTheme.primarySoft,
+                                      ),
                                 borderRadius: BorderRadius.circular(14),
                               ),
                               child: Icon(
@@ -1751,8 +1793,11 @@ class FilesScreenState extends State<FilesScreen>
                                     ? Icons.archive_outlined
                                     : _iconForKind(item.kind),
                                 color: archived
-                                    ? AppTheme.copper
-                                    : AppTheme.primary,
+                                    ? AppTheme.resolve(context, AppTheme.copper)
+                                    : AppTheme.resolve(
+                                        context,
+                                        AppTheme.primary,
+                                      ),
                                 size: 21,
                               ),
                             ),
@@ -1786,7 +1831,7 @@ class FilesScreenState extends State<FilesScreen>
                             Icon(
                               _iconForKind(item.kind),
                               size: 14,
-                              color: AppTheme.faint,
+                              color: AppTheme.resolve(context, AppTheme.faint),
                             ),
                             const SizedBox(width: 5),
                             Expanded(
@@ -1796,7 +1841,10 @@ class FilesScreenState extends State<FilesScreen>
                                 overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(
-                                      color: AppTheme.muted,
+                                      color: AppTheme.resolve(
+                                        context,
+                                        AppTheme.muted,
+                                      ),
                                       fontWeight: FontWeight.w700,
                                     ),
                               ),
@@ -1811,7 +1859,13 @@ class FilesScreenState extends State<FilesScreen>
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(color: AppTheme.muted, height: 1.35),
+                              ?.copyWith(
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.muted,
+                                ),
+                                height: 1.35,
+                              ),
                         ),
                         const SizedBox(height: 10),
                         Wrap(
@@ -1828,13 +1882,16 @@ class FilesScreenState extends State<FilesScreen>
                                       _formatDateTime(item.updatedAt),
                                     ),
                               color: archived
-                                  ? AppTheme.copper
-                                  : AppTheme.steel,
+                                  ? AppTheme.resolve(context, AppTheme.copper)
+                                  : AppTheme.resolve(context, AppTheme.steel),
                             ),
                             for (final tag in item.tags)
                               AppChip(
                                 label: tag.name,
-                                color: AppTheme.steel,
+                                color: AppTheme.resolve(
+                                  context,
+                                  AppTheme.steel,
+                                ),
                                 icon: Icons.sell_outlined,
                                 maxWidth: 160,
                               ),
@@ -1856,11 +1913,11 @@ class FilesScreenState extends State<FilesScreen>
     final archived = _view == _FileLibraryView.archived;
     return PopupMenuButton<String>(
       tooltip: context.l10n.fileActions,
-      color: AppTheme.surface,
+      color: AppTheme.resolve(context, AppTheme.surface),
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-        side: const BorderSide(color: AppTheme.border),
+        side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
       ),
       onSelected: (value) {
         if (value == 'tag') {
@@ -1903,7 +1960,7 @@ class FilesScreenState extends State<FilesScreen>
           child: _FileMenuAction(
             icon: Icons.delete_outline,
             label: context.l10n.delete,
-            color: AppTheme.danger,
+            color: AppTheme.resolve(context, AppTheme.danger),
           ),
         ),
       ],
@@ -2181,9 +2238,9 @@ $buffer
           children: [
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.auto_awesome_outlined,
-                  color: AppTheme.primary,
+                  color: AppTheme.resolve(context, AppTheme.primary),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -2200,7 +2257,7 @@ $buffer
             Text(
               l10n.usingKnowledgeItems(usableCount, skippedCount),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: AppTheme.muted,
+                color: AppTheme.resolve(context, AppTheme.muted),
                 height: 1.4,
               ),
             ),
