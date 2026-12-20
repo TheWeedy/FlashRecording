@@ -75,86 +75,36 @@ class _Ring extends CustomPainter {
     final r = s.shortestSide / 2;
     c.translate(s.width / 2, s.height / 2);
     c.scale(r / 120);
-    final pen = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = ink
-      ..strokeWidth = 1.25;
     const tau = math.pi * 2;
     final guide = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = ink.withValues(alpha: .4)
-      ..strokeWidth = .75;
-    for (var i = 0; i < 72; i++) {
-      final a = i * tau / 72;
-      c.drawArc(
-        Rect.fromCircle(center: Offset.zero, radius: 113),
-        a,
-        .045,
-        false,
+      ..color = ink.withValues(alpha: .36)
+      ..strokeWidth = 1.4;
+    for (var i = 0; i < 60; i++) {
+      final a = i * tau / 60;
+      c.drawLine(
+        Offset.fromDirection(a, 112),
+        Offset.fromDirection(a, i % 5 == 0 ? 118 : 114),
         guide,
       );
-      if (i % 6 == 0) {
-        c.drawLine(
-          Offset.fromDirection(a, 110),
-          Offset.fromDirection(a, 118),
-          guide,
-        );
-      }
     }
-    for (final d in [-1, 1]) {
-      c.drawLine(Offset(0, d * 52.0), Offset(0, d * 120.0), guide);
-      c.drawLine(Offset(d * 52.0, 0), Offset(d * 120.0, 0), guide);
-    }
-    final hatch = Paint()
-      ..color = ink.withValues(alpha: .14)
-      ..strokeWidth = .75;
     var start = 0.0;
     for (var i = 0; i < w.length; i++) {
-      final span = w[i] * tau / 100, sweep = math.min(span, t * tau - start);
+      final span = w[i] * tau / 100;
+      final sweep = math.min(span, t * tau - start);
       if (sweep <= 0) break;
-      final a = start - math.pi / 2, outer = i == selected ? 109.0 : 104.0;
-      final path = sweep >= tau - 1e-8
-          ? (Path()
-              ..fillType = PathFillType.evenOdd
-              ..addOval(Rect.fromCircle(center: Offset.zero, radius: outer))
-              ..addOval(Rect.fromCircle(center: Offset.zero, radius: 58)))
-          : (Path()
-              ..arcTo(
-                Rect.fromCircle(center: Offset.zero, radius: outer),
-                a,
-                sweep,
-                true,
-              )
-              ..arcTo(
-                Rect.fromCircle(center: Offset.zero, radius: 58),
-                a + sweep,
-                -sweep,
-                false,
-              )
-              ..close());
-      c.drawPath(
-        path,
-        Paint()..color = colors[i].withValues(alpha: i == selected ? 1 : .84),
-      );
-      c.save();
-      c.clipPath(path);
-      c.rotate((i % 4) * .35);
-      for (var x = -220.0; x < 220; x += i == selected ? 5 : 8) {
-        c.drawLine(Offset(x, -110), Offset(x + 100, 110), hatch);
-      }
-      c.restore();
-      c.drawPath(path, pen);
+      final gap = w.length == 1 ? 0.0 : math.min(.045, sweep * .2);
+      final active = i == selected;
       c.drawArc(
-        Rect.fromCircle(center: Offset.zero, radius: outer - 3),
-        a,
-        sweep,
+        Rect.fromCircle(center: Offset.zero, radius: active ? 84 : 81),
+        start - math.pi / 2 + gap / 2,
+        sweep - gap,
         false,
-        guide,
-      );
-      c.drawCircle(
-        Offset.fromDirection(a, outer),
-        2,
-        Paint()..color = i == selected ? const Color(0xffe45393) : ink,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = active ? 48 : 40
+          ..color = colors[i].withValues(
+            alpha: selected < 0 || active ? 1 : .45,
+          ),
       );
       start += span;
     }

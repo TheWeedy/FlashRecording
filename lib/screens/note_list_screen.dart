@@ -314,7 +314,7 @@ class NoteListScreenState extends State<NoteListScreen>
                   }
                 },
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(11, 10, 10, 10),
+            padding: const EdgeInsets.fromLTRB(14, 15, 14, 15),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -324,6 +324,16 @@ class NoteListScreenState extends State<NoteListScreen>
                     onChanged: (_) => toggleSelection(note.id),
                   ),
                   const SizedBox(width: 4),
+                ] else ...[
+                  StudioMark(
+                    archived
+                        ? Icons.inventory_2_outlined
+                        : note.plainTextPreview.isEmpty
+                        ? Icons.note_add_outlined
+                        : Icons.subject_rounded,
+                    archived ? AppTheme.muted : AppTheme.copper,
+                  ),
+                  const SizedBox(width: 12),
                 ],
                 Expanded(
                   child: Column(
@@ -348,14 +358,16 @@ class NoteListScreenState extends State<NoteListScreen>
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: AppTheme.resolve(context, AppTheme.muted),
-                          height: 1.3,
+                          height: 1.45,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
                       const SizedBox(height: 7),
                       Text(
                         _formatDateTime(note.updatedAt),
-                        style: Theme.of(context).textTheme.labelSmall,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: AppTheme.resolve(context, AppTheme.muted),
+                        ),
                       ),
                     ],
                   ),
@@ -518,7 +530,7 @@ class NoteListScreenState extends State<NoteListScreen>
                         'Review selected notes before deleting them.',
                         '削除する前に選択したノートを確認してください。',
                       )
-                    : '',
+                    : _notesHeaderMeta(),
                 showContext: false,
                 showCompactMeta: true,
                 trailing: QuietIconButton(
@@ -529,18 +541,6 @@ class NoteListScreenState extends State<NoteListScreen>
               ),
             ),
             const SliverToBoxAdapter(child: SizedBox(height: AppTheme.space3)),
-            if (!isSelectionMode && _notesHeaderMeta().isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(
-                    _notesHeaderMeta(),
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
             _buildNoteList(desktop: true),
           ],
         ),
@@ -594,7 +594,7 @@ class NoteListScreenState extends State<NoteListScreen>
                                 'Review selected notes before deleting them.',
                                 '削除する前に選択したノートを確認してください。',
                               )
-                            : '',
+                            : _notesHeaderMeta(),
                         showContext: false,
                         showCompactMeta: true,
                         trailing: isSelectionMode
@@ -615,17 +615,6 @@ class NoteListScreenState extends State<NoteListScreen>
                       ),
                     ),
                     const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                    if (!isSelectionMode && _notesHeaderMeta().isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Text(
-                            _notesHeaderMeta(),
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
                     _buildNoteList(desktop: false),
                   ],
                 ),

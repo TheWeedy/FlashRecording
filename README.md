@@ -14,11 +14,11 @@
 
 ![Record My Time overview](assets/readme_overview.png)
 
-## 7.0 正式版
+## 8.0 · Studio UI
 
-[下载安装包](https://github.com/TheWeedy/FlashRecording/releases/tag/V7.0) · [查看更新日志与升级说明](CHANGELOG.md)
+时间记录新增今日时长环，洞察支持点选分类查看占比。笔记、任务、文件和计划采用统一的明暗主题，宽屏自动展开侧栏。
 
-新增四象限任务、习惯打卡和 Android / macOS 桌面小部件。笔记支持一键整理 AI 回复、表格与公式，以及导出 PNG 和 PDF。
+[更新日志](CHANGELOG.md) · [旧界面源码](https://github.com/TheWeedy/FlashRecording/tree/legacy/7.0) · [7.0 安装包](https://github.com/TheWeedy/FlashRecording/releases/tag/V7.0)
 
 ## 项目定位
 
@@ -531,7 +531,7 @@ lib/app_info.dart appVersion = 'X.Y'
 当前应用展示版本：
 
 ```text
-7.0
+8.0
 ```
 
 ## 开发约定
@@ -543,18 +543,12 @@ lib/app_info.dart appVersion = 'X.Y'
 - Android adaptive icon 尺寸目前有手动同步资源。
 - 旧 React/Capacitor 项目位于上级目录的 `recordmytime/`，当前 Flutter 开发集中在 `FlashRecording/`。
 
-## 验证状态
-
-最近验证命令：
+## 验证命令
 
 ```bash
-flutter analyze
-flutter build apk
+flutter analyze lib test
+flutter test
+flutter build bundle --debug
 ```
 
-已知情况：
-
-- `flutter analyze` 通过。
-- `flutter build apk` 可生成 release APK。
-- `flutter test` 覆盖计划同步、换日、桌面小部件数据、笔记排版和导出等功能。
-- 构建时可能出现 Flutter 对 Gradle/Kotlin 未来版本兼容性的提醒，当前不影响 APK 产出。
+Debug 资源包用于验证 Flutter 构建，不是可安装的 APK。

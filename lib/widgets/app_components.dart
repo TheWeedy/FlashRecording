@@ -365,7 +365,9 @@ class PageIntro extends StatelessWidget {
                       style: theme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w800,
                         color: AppTheme.resolve(context, AppTheme.ink),
-                        height: 1.06,
+                        height: 1.16,
+                        fontSize: 27,
+                        letterSpacing: -.8,
                       ),
                     ),
                     if (showContext) ...[
@@ -470,65 +472,58 @@ class MetricTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
+    final tone = AppTheme.legible(context, accent);
     return AppPanel(
-      padding: const EdgeInsets.all(12),
-      child: Stack(
+      color: AppTheme.tint(context, accent, .075),
+      borderColor: AppTheme.tint(context, accent, .14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Positioned(
-            right: -16,
-            top: -18,
-            child: Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-              ),
-            ),
-          ),
           Row(
             children: [
               if (icon != null) ...[
-                FlatIllustrationBadge(icon: icon!, color: accent, size: 38),
-                const SizedBox(width: 10),
+                Icon(icon, size: 17, color: tone),
+                const SizedBox(width: 6),
               ],
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.operationText(
-                        theme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w900,
-                          color: AppTheme.resolve(context, AppTheme.ink),
-                          height: 1.02,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.operationText(
-                        theme.labelSmall?.copyWith(
-                          color: AppTheme.resolve(context, AppTheme.muted),
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  label,
+                  style: theme.labelMedium?.copyWith(
+                    color: tone,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            value,
+            style: theme.titleLarge?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+class StudioMark extends StatelessWidget {
+  const StudioMark(this.icon, this.accent, {super.key});
+  final IconData icon;
+  final Color accent;
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 40,
+    height: 44,
+    decoration: BoxDecoration(
+      color: AppTheme.tint(context, accent),
+      borderRadius: BorderRadius.circular(11),
+    ),
+    child: Icon(icon, size: 21, color: AppTheme.legible(context, accent)),
+  );
 }
 
 class EmptyState extends StatelessWidget {
@@ -627,13 +622,13 @@ class QuietIconButton extends StatelessWidget {
       icon: Icon(icon),
       color: AppTheme.resolve(context, color),
       iconSize: 22,
-      constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
       padding: EdgeInsets.zero,
       style: IconButton.styleFrom(
         backgroundColor: AppTheme.resolve(context, AppTheme.surface),
         disabledForegroundColor: AppTheme.resolve(context, AppTheme.faint),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
           side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
         ),
       ),
@@ -657,54 +652,36 @@ class AppChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: AppTheme.resolve(context, color).withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(
-          color: AppTheme.resolve(context, color).withValues(alpha: 0.14),
+    final tone = AppTheme.legible(context, color);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth ?? double.infinity),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: AppTheme.tint(context, color),
+          borderRadius: BorderRadius.circular(7),
         ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 13, color: color),
-            const SizedBox(width: 5),
-          ],
-          if (maxWidth == null)
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: AppTheme.resolve(context, color),
-                fontWeight: FontWeight.w800,
-              ),
-            )
-          else
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 14, color: tone),
+              const SizedBox(width: 5),
+            ],
             Flexible(
               child: Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: AppTheme.resolve(context, color),
-                  fontWeight: FontWeight.w800,
+                  color: tone,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-        ],
+          ],
+        ),
       ),
-    );
-    final width = maxWidth;
-    if (width == null) {
-      return chip;
-    }
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: width),
-      child: chip,
     );
   }
 }

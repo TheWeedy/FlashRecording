@@ -1245,7 +1245,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
             );
             final header = Container(
-              color: tone.withValues(alpha: hover ? .12 : .06),
+              decoration: BoxDecoration(
+                color: AppTheme.tint(c, tone, hover ? .17 : .09),
+                border: Border(left: BorderSide(color: tone, width: 3)),
+              ),
               padding: EdgeInsets.only(
                 left: slim ? 7 : 10,
                 right: dense ? 8 : 3,
@@ -1528,7 +1531,12 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return SafeArea(
       child: LayoutBuilder(
         builder: (c, box) => ListView(
-          padding: const EdgeInsets.fromLTRB(10, 4, 10, 32),
+          padding: EdgeInsets.fromLTRB(
+            box.maxWidth >= 640 ? 24 : 12,
+            12,
+            box.maxWidth >= 640 ? 24 : 12,
+            48,
+          ),
           children: [
             if (widget.widgetAction == null) ...[
               SectionHeader(
@@ -1562,30 +1570,48 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 InkWell(
                   onTap: () =>
                       setState(() => habitsCollapsed = !habitsCollapsed),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          context.l10n.ui(
-                            '今日完成  $finished / ${scheduled.length}',
-                            'Today  $finished / ${scheduled.length}',
-                            '今日の達成  $finished / ${scheduled.length}',
-                          ),
-                          style: Theme.of(c).textTheme.labelLarge,
-                        ),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    margin: const EdgeInsets.only(top: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.resolve(c, AppTheme.primarySoft),
+                      borderRadius: BorderRadius.circular(
+                        AppTheme.cardRadius(c),
                       ),
-                      if (scheduled.isNotEmpty)
+                    ),
+                    child: Row(
+                      children: [
                         Expanded(
-                          child: LinearProgressIndicator(
-                            value: finished / scheduled.length,
-                            minHeight: 5,
-                            borderRadius: BorderRadius.circular(8),
+                          child: Text(
+                            context.l10n.ui(
+                              '今日完成  $finished / ${scheduled.length}',
+                              'Today  $finished / ${scheduled.length}',
+                              '今日の達成  $finished / ${scheduled.length}',
+                            ),
+                            style: Theme.of(c).textTheme.labelLarge,
                           ),
                         ),
-                      Icon(
-                        habitsCollapsed ? Icons.expand_more : Icons.expand_less,
-                      ),
-                    ],
+                        if (scheduled.isNotEmpty)
+                          Expanded(
+                            child: LinearProgressIndicator(
+                              value: finished / scheduled.length,
+                              minHeight: 8,
+                              color: AppTheme.resolve(c, AppTheme.primary),
+                              backgroundColor: AppTheme.resolve(
+                                c,
+                                AppTheme.surface,
+                              ),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                        Icon(
+                          habitsCollapsed
+                              ? Icons.expand_more
+                              : Icons.expand_less,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               if (!habitsCollapsed) ...[

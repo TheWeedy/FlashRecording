@@ -618,39 +618,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       const PlannerScreen(),
     ];
 
-    final navItems = [
-      NavigationRailDestination(
-        icon: const Icon(Icons.view_agenda_outlined),
-        selectedIcon: const Icon(Icons.view_agenda),
-        label: Text(l10n.navEntries),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.query_stats_outlined),
-        selectedIcon: const Icon(Icons.query_stats),
-        label: Text(l10n.navInsights),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.sticky_note_2_outlined),
-        selectedIcon: const Icon(Icons.sticky_note_2),
-        label: Text(l10n.navNotes),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.checklist_outlined),
-        selectedIcon: const Icon(Icons.checklist),
-        label: Text(l10n.navTasks),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.folder_copy_outlined),
-        selectedIcon: const Icon(Icons.folder_copy),
-        label: Text(l10n.navFiles),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.dashboard_outlined),
-        selectedIcon: const Icon(Icons.dashboard),
-        label: Text(l10n.navPlan),
-      ),
-    ];
-
     return PopScope(
       canPop: !(_currentIndex == 0 && _isSelectionMode),
       onPopInvokedWithResult: (didPop, result) {
@@ -658,42 +625,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
           _toggleSelectionMode();
         }
       },
-      child: ResponsiveScaffold(
+      child: ResponsiveScaffold.workspace(
         currentIndex: _currentIndex,
         onDestinationSelected: _onNavigate,
-        destinations: navItems,
-        mobileItems: [
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.view_agenda_outlined),
-            activeIcon: const Icon(Icons.view_agenda),
-            label: l10n.navEntries,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.query_stats_outlined),
-            activeIcon: const Icon(Icons.query_stats),
-            label: l10n.navInsights,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.sticky_note_2_outlined),
-            activeIcon: const Icon(Icons.sticky_note_2),
-            label: l10n.navNotes,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.checklist_outlined),
-            activeIcon: const Icon(Icons.checklist),
-            label: l10n.navTasks,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.folder_copy_outlined),
-            activeIcon: const Icon(Icons.folder_copy),
-            label: l10n.navFiles,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.dashboard_outlined),
-            activeIcon: const Icon(Icons.dashboard),
-            label: l10n.navPlan,
-          ),
-        ],
+        l10n: l10n,
         body: PageView(
           controller: _pageController,
           onPageChanged: _selectPage,

@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../utils/app_localizations.dart';
 import 'page_fab.dart';
-import 'app_components.dart' show MiuixGlass;
 
 enum AppLayoutSize { mobile, tablet, desktop }
 
@@ -37,6 +37,44 @@ class ResponsiveScaffold extends StatelessWidget {
     this.floatingActionButton,
   });
 
+  factory ResponsiveScaffold.workspace({
+    required AppLocalizations l10n,
+    required int currentIndex,
+    required ValueChanged<int> onDestinationSelected,
+    required Widget body,
+    Widget? floatingActionButton,
+  }) {
+    final sections = [
+      (l10n.navEntries, Icons.schedule_outlined, Icons.schedule_rounded),
+      (l10n.navInsights, Icons.donut_large_outlined, Icons.donut_small_rounded),
+      (l10n.navNotes, Icons.sticky_note_2_outlined, Icons.sticky_note_2),
+      (l10n.navTasks, Icons.checklist_outlined, Icons.checklist),
+      (l10n.navFiles, Icons.folder_outlined, Icons.folder_rounded),
+      (l10n.navPlan, Icons.dashboard_outlined, Icons.dashboard),
+    ];
+    return ResponsiveScaffold(
+      currentIndex: currentIndex,
+      onDestinationSelected: onDestinationSelected,
+      body: body,
+      floatingActionButton: floatingActionButton,
+      destinations: [
+        for (final (label, icon, active) in sections)
+          NavigationRailDestination(
+            icon: Icon(icon),
+            selectedIcon: Icon(active),
+            label: Text(label),
+          ),
+      ],
+      mobileItems: [
+        for (final (label, icon, active) in sections)
+          BottomNavigationBarItem(
+            icon: Icon(icon),
+            activeIcon: Icon(active),
+            label: label,
+          ),
+      ],
+    );
+  }
   final int currentIndex;
   final ValueChanged<int> onDestinationSelected;
   final List<NavigationRailDestination> destinations;
@@ -48,29 +86,40 @@ class ResponsiveScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final layoutSize = layoutSizeOf(context);
     if (layoutSize == AppLayoutSize.mobile) {
+      final compactLabels =
+          MediaQuery.textScalerOf(context).scale(11) * 5.1 >
+          MediaQuery.sizeOf(context).width / mobileItems.length;
       return Scaffold(
-        extendBody: !MediaQuery.disableAnimationsOf(context),
         body: body,
-        bottomNavigationBar: SafeArea(
-          child: Container(
-            constraints: BoxConstraints(minHeight: 70),
-            margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: MiuixGlass(
-              radius: BorderRadius.circular(28),
-              child: BottomNavigationBar(
-                type: BottomNavigationBarType.fixed,
-                backgroundColor: Colors.transparent,
-                elevation: 0,
-                selectedItemColor: AppTheme.resolve(context, AppTheme.primary),
-                unselectedItemColor: AppTheme.resolve(context, AppTheme.muted),
-                showUnselectedLabels: true,
-                currentIndex: currentIndex,
-                onTap: onDestinationSelected,
-                selectedFontSize: 12,
-                unselectedFontSize: 12,
-                iconSize: 24,
-                items: mobileItems,
-              ),
+        bottomNavigationBar: Material(
+          color: AppTheme.resolve(context, AppTheme.surface),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Divider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      for (final (i, item) in mobileItems.indexed)
+                        Expanded(
+                          flex: compactLabels && i == currentIndex ? 2 : 1,
+                          child: _Destination(
+                            hideLabel: compactLabels && i != currentIndex,
+                            active: i == currentIndex,
+                            icon: i == currentIndex
+                                ? item.activeIcon
+                                : item.icon,
+                            label: item.label ?? '',
+                            onTap: () => onDestinationSelected(i),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -83,81 +132,64 @@ class ResponsiveScaffold extends StatelessWidget {
     return Scaffold(
       body: Row(
         children: [
-          Container(
-            decoration: BoxDecoration(
+          if (MediaQuery.sizeOf(context).width >= 1280 &&
+              MediaQuery.textScalerOf(context).scale(14) <= 19)
+            Material(
               color: AppTheme.resolve(context, AppTheme.surface),
-              border: Border(
-                right: BorderSide(
-                  color: AppTheme.resolve(context, AppTheme.border),
+              child: SizedBox(
+                width: 208,
+                child: SafeArea(
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 24,
+                    ),
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.timelapse_rounded, size: 30),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              'RecordMyTime',
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      const Divider(),
+                      const SizedBox(height: 16),
+                      for (final (i, item) in mobileItems.indexed)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 5),
+                          child: _Destination(
+                            wide: true,
+                            active: i == currentIndex,
+                            icon: i == currentIndex
+                                ? item.activeIcon
+                                : item.icon,
+                            label: item.label ?? '',
+                            onTap: () => onDestinationSelected(i),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-              boxShadow: layoutSize == AppLayoutSize.desktop
-                  ? [
-                      BoxShadow(
-                        color: AppTheme.resolve(
-                          context,
-                          AppTheme.ink,
-                        ).withValues(alpha: 0.04),
-                        blurRadius: 18,
-                        offset: const Offset(8, 0),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: NavigationRail(
+            )
+          else
+            NavigationRail(
+              scrollable: true,
               selectedIndex: currentIndex,
               onDestinationSelected: onDestinationSelected,
-              labelType: layoutSize == AppLayoutSize.desktop
-                  ? NavigationRailLabelType.all
-                  : NavigationRailLabelType.selected,
-              minWidth: layoutSize == AppLayoutSize.desktop ? 84 : 68,
               backgroundColor: AppTheme.resolve(context, AppTheme.surface),
               indicatorColor: AppTheme.resolve(context, AppTheme.primarySoft),
-              indicatorShape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-              ),
-              selectedIconTheme: IconThemeData(
-                color: AppTheme.resolve(context, AppTheme.primary),
-                size: 23,
-              ),
-              unselectedIconTheme: IconThemeData(
-                color: AppTheme.resolve(context, AppTheme.muted),
-                size: 22,
-              ),
-              selectedLabelTextStyle: AppTheme.operationText(
-                TextStyle(
-                  color: AppTheme.resolve(context, AppTheme.primary),
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
-                ),
-              ),
-              unselectedLabelTextStyle: AppTheme.operationText(
-                TextStyle(
-                  color: AppTheme.resolve(context, AppTheme.muted),
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              leading: Padding(
-                padding: const EdgeInsets.only(top: 14, bottom: 12),
-                child: Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: AppTheme.resolve(context, AppTheme.surface),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                    border: Border.all(
-                      color: AppTheme.resolve(context, AppTheme.border),
-                    ),
-                    boxShadow: AppTheme.liftShadow,
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Image.asset('assets/app_icon.png', fit: BoxFit.cover),
-                ),
-              ),
+              labelType: NavigationRailLabelType.all,
               destinations: destinations,
             ),
-          ),
+          const VerticalDivider(width: 1),
           Expanded(child: body),
         ],
       ),
@@ -269,7 +301,9 @@ class SectionHeader extends StatelessWidget {
                     style: theme.titleLarge?.copyWith(
                       color: AppTheme.resolve(context, AppTheme.ink),
                       fontWeight: FontWeight.w800,
-                      height: 1.06,
+                      height: 1.16,
+                      fontSize: compact ? 21 : 26,
+                      letterSpacing: -.65,
                     ),
                   ),
                   if (showContext) ...[
@@ -370,6 +404,87 @@ class SyncActionButton extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
+        ),
+      ),
+    );
+  }
+}
+
+class _Destination extends StatelessWidget {
+  const _Destination({
+    required this.active,
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.wide = false,
+    this.hideLabel = false,
+  });
+  final bool active, wide, hideLabel;
+  final Widget icon;
+  final String label;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final foreground = AppTheme.resolve(
+      context,
+      active ? AppTheme.primary : AppTheme.muted,
+    );
+    final symbol = IconTheme(
+      data: IconThemeData(color: foreground, size: 22),
+      child: icon,
+    );
+    final caption = Text(
+      label,
+      maxLines: wide ? 1 : 2,
+      textAlign: TextAlign.center,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: foreground,
+        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+        fontSize: wide ? 14 : 11,
+      ),
+    );
+    final radius = BorderRadius.circular(12);
+    return Semantics(
+      button: true,
+      selected: active,
+      label: label,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          borderRadius: radius,
+          color: active
+              ? AppTheme.resolve(context, AppTheme.primarySoft)
+              : Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: radius,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 52),
+              padding: EdgeInsets.symmetric(
+                horizontal: wide ? 14 : 1,
+                vertical: 6,
+              ),
+              child: wide
+                  ? Row(
+                      children: [
+                        symbol,
+                        const SizedBox(width: 12),
+                        Expanded(child: caption),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        symbol,
+                        if (!hideLabel) ...[const SizedBox(height: 3), caption],
+                      ],
+                    ),
+            ),
+          ),
         ),
       ),
     );

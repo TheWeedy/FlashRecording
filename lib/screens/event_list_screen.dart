@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import '../utils/record_day.dart';
 import 'dart:async';
 
@@ -173,9 +174,6 @@ class _EventListScreenState extends State<EventListScreen>
       return RecordDay.of(event.addedAt) == RecordDay.of(now);
     }).toList();
   }
-
-  int get _todayMinutes =>
-      _todayEvents.fold(0, (sum, event) => sum + event.totalMinutes);
 
   TimeEvent? get _focusedEvent {
     if (widget.events.isEmpty) {
@@ -353,13 +351,11 @@ class _EventListScreenState extends State<EventListScreen>
 
   String _formatDateTime(DateTime value) => fmt.formatDateTime(value);
 
-  String _entriesHeaderMeta() {
-    return context.l10n.ui(
-      '今天 ${_todayEvents.length} 条 · ${_formatDuration(_todayMinutes)}',
-      'Today ${_todayEvents.length} · ${_formatDuration(_todayMinutes)}',
-      '今日 ${_todayEvents.length} 件 · ${_formatDuration(_todayMinutes)}',
-    );
-  }
+  String _entriesHeaderMeta() =>
+      MediaQuery.textScalerOf(context).scale(12) > 15 ||
+          MediaQuery.sizeOf(context).width < 360
+      ? MaterialLocalizations.of(context).formatMediumDate(RecordDay.today)
+      : MaterialLocalizations.of(context).formatFullDate(RecordDay.today);
 
   void _toggleEventSelection(TimeEvent event) {
     final next = Set<String>.from(widget.selectedIds);
@@ -434,26 +430,83 @@ class _EventListScreenState extends State<EventListScreen>
   }
 
   Widget _buildSummaryTiles() {
-    return Row(
-      children: [
-        Expanded(
-          child: MetricTile(
-            label: context.l10n.entriesTitle,
-            value: '${_todayEvents.length}',
-            icon: Icons.today_outlined,
-            accent: AppTheme.resolve(context, AppTheme.primary),
+    final events = _todayEvents;
+    final totals = <String, int>{};
+    final segments = <Color, int>{};
+    for (final event in events) {
+      if (event.totalMinutes <= 0) continue;
+      final tag = _tagForEvent(event);
+      totals[tag] = (totals[tag] ?? 0) + event.totalMinutes;
+      final key = AppTheme.resolve(context, _colorForEvent(event));
+      segments[key] = (segments[key] ?? 0) + event.totalMinutes;
+    }
+    final minutes = segments.values.fold<int>(0, (a, b) => a + b);
+    final theme = Theme.of(context).textTheme;
+    final title = context.l10n.ui('今日记录', 'Today', '今日の記録');
+
+    return AppPanel(
+      padding: const EdgeInsets.all(18),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.labelLarge?.copyWith(
+                    color: AppTheme.resolve(context, AppTheme.primary),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  _formatCompactDuration(minutes),
+                  style: theme.headlineMedium?.copyWith(
+                    fontSize: 32,
+                    letterSpacing: -1,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${context.l10n.entriesMetric}  ·  ${events.length}',
+                  style: theme.bodyMedium?.copyWith(
+                    color: AppTheme.resolve(context, AppTheme.muted),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: MetricTile(
-            label: context.l10n.duration,
-            value: _formatCompactDuration(_todayMinutes),
-            icon: Icons.timelapse,
-            accent: AppTheme.resolve(context, AppTheme.steel),
+          const SizedBox(width: 10),
+          Tooltip(
+            message: totals.isEmpty
+                ? context.l10n.duration
+                : totals.keys
+                      .map(
+                        (label) =>
+                            '$label  ${_formatCompactDuration(totals[label]!)}',
+                      )
+                      .join('\n'),
+            child: CustomPaint(
+              painter: _DayDial(
+                segments,
+                minutes,
+                AppTheme.resolve(context, AppTheme.raisedSurface),
+              ),
+              child: SizedBox.square(
+                dimension: 96,
+                child: Icon(
+                  Icons.schedule_rounded,
+                  size: 30,
+                  color: AppTheme.resolve(context, AppTheme.primary),
+                ),
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1175,183 +1228,109 @@ class _EntryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
-    return AnimatedContainer(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : AppTheme.fast,
-      curve: AppTheme.motionCurve,
-      decoration: BoxDecoration(
-        color: selected
-            ? color.withValues(alpha: 0.1)
-            : AppTheme.resolve(context, AppTheme.surface),
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
-        border: Border.all(
-          color: selected ? color : AppTheme.resolve(context, AppTheme.border),
-          width: selected ? 1.4 : 1,
+    final bg = AppTheme.tint(context, color, selected ? .16 : .055);
+    final tone = AppTheme.legible(context, color, backgroundColor: bg);
+    final radius = BorderRadius.circular(AppTheme.cardRadius(context));
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: bg,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(
+            color: selected ? tone : AppTheme.tint(context, color, .14),
+            width: selected ? 1.5 : 1,
+          ),
         ),
-        boxShadow: selected ? [] : AppTheme.cardShadow,
-      ),
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
-          child: Stack(
-            children: [
-              Positioned(
-                right: -24,
-                top: -28,
-                child: Container(
-                  width: 84,
-                  height: 84,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.07),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 22,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 2,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.28),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: selectionMode ? 10 : 17,
-                top: selectionMode ? 10 : 18,
-                child: selectionMode
-                    ? SizedBox(
-                        width: 26,
-                        height: 26,
-                        child: Checkbox(
-                          value: selected,
-                          onChanged: (_) => onTap?.call(),
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      )
-                    : Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: color,
-                          borderRadius: BorderRadius.circular(
-                            AppTheme.radiusPill,
-                          ),
-                          border: Border.all(
-                            color: AppTheme.resolve(context, AppTheme.surface),
-                            width: 2,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: color.withValues(alpha: 0.24),
-                              blurRadius: 8,
-                              offset: const Offset(0, 3),
-                            ),
-                          ],
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 14, 14, 14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (selectionMode)
+                  Checkbox(value: selected, onChanged: (_) => onTap?.call())
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _timeLabel,
+                        style: theme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(44, 11, 13, 11),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            event.description,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w900,
-                              color: AppTheme.resolve(context, AppTheme.ink),
-                              height: 1.18,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: color.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(
-                              AppTheme.radiusPill,
-                            ),
-                            border: Border.all(
-                              color: color.withValues(alpha: 0.14),
-                            ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 6,
-                            ),
-                            child: Text(
-                              event.displayDuration,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTheme.operationText(
-                                theme.labelMedium?.copyWith(
-                                  color: color,
-                                  fontWeight: FontWeight.w900,
-                                  height: 1,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _EntryMetaPill(
-                          icon: Icons.sell_outlined,
-                          label: tag,
-                          color: color,
-                        ),
-                        _EntryMetaPill(
-                          icon: Icons.access_time_rounded,
-                          label: _timeLabel,
-                          color: AppTheme.resolve(context, AppTheme.steel),
-                        ),
-                        _EntryMetaPill(
-                          icon: Icons.calendar_today_outlined,
-                          label: _dateLabel,
-                          color: AppTheme.resolve(context, AppTheme.muted),
-                        ),
-                      ],
-                    ),
-                    if (event.note.isNotEmpty) ...[
-                      const SizedBox(height: 7),
+                      const SizedBox(height: 4),
                       Text(
-                        event.note,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        _dateLabel,
                         style: theme.bodySmall?.copyWith(
                           color: AppTheme.resolve(context, AppTheme.muted),
-                          height: 1.3,
-                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ],
-                  ],
+                  ),
+                const SizedBox(width: 10),
+                Container(
+                  width: 4,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: AppTheme.resolve(context, color),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        event.description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
+                        ),
+                      ),
+                      if (event.note.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          event.note,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.bodySmall?.copyWith(
+                            color: AppTheme.resolve(context, AppTheme.muted),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 9),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AppChip(label: tag, color: color),
+                          Text(
+                            event.displayDuration,
+                            style: theme.labelMedium?.copyWith(
+                              color: tone,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (selected && !selectionMode)
+                  Icon(Icons.check_circle_rounded, color: tone, size: 18),
+              ],
+            ),
           ),
         ),
       ),
@@ -1359,48 +1338,45 @@ class _EntryCard extends StatelessWidget {
   }
 }
 
-class _EntryMetaPill extends StatelessWidget {
-  const _EntryMetaPill({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  final IconData? icon;
-  final String label;
-  final Color color;
+class _DayDial extends CustomPainter {
+  _DayDial(this.parts, this.minutes, this.track);
+  final Map<Color, int> parts;
+  final int minutes;
+  final Color track;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.shortestSide / 2 - 6;
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 11
+      ..color = track;
+    canvas.drawCircle(center, radius, paint);
+    var angle = -math.pi / 2;
+    for (final part in parts.entries) {
+      final span = 2 * math.pi * part.value / minutes;
+      final gap = parts.length == 1 ? 0.0 : math.min(.06, span * .24);
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        angle + gap / 2,
+        span - gap,
+        false,
+        paint..color = part.key,
+      );
+      angle += span;
+    }
+    for (int i = 0; i < 12; i++) {
+      final unit = Offset.fromDirection(i * math.pi / 6);
+      canvas.drawLine(
+        center + unit * (radius - 14),
+        center + unit * (radius - 10),
+        paint
+          ..color = track
+          ..strokeWidth = 2,
+      );
+    }
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 180),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-        border: Border.all(color: color.withValues(alpha: 0.12)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 13, color: color),
-            const SizedBox(width: 5),
-          ],
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: color,
-                fontWeight: FontWeight.w900,
-                height: 1,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  bool shouldRepaint(_DayDial old) => old.track != track || old.parts != parts;
 }

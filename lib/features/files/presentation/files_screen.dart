@@ -1311,7 +1311,14 @@ class FilesScreenState extends State<FilesScreen>
     required bool stretch,
   }) {
     return ChoiceChip(
-      avatar: Icon(icon, size: 18),
+      avatar: Icon(
+        selected ? Icons.check_circle_rounded : icon,
+        size: 18,
+        color: AppTheme.resolve(
+          context,
+          selected ? AppTheme.primary : AppTheme.muted,
+        ),
+      ),
       showCheckmark: false,
       label: stretch
           ? Align(alignment: Alignment.centerLeft, child: Text(label))
@@ -1711,6 +1718,7 @@ class FilesScreenState extends State<FilesScreen>
         suffixIcon: _searchController.text.isEmpty
             ? null
             : IconButton(
+                tooltip: MaterialLocalizations.of(context).deleteButtonTooltip,
                 onPressed: visible
                     ? () {
                         _searchController.clear();
@@ -1773,33 +1781,20 @@ class FilesScreenState extends State<FilesScreen>
                                   MaterialTapTargetSize.shrinkWrap,
                               visualDensity: VisualDensity.compact,
                             )
-                          : Container(
-                              width: 46,
-                              height: 46,
-                              decoration: BoxDecoration(
-                                color: archived
-                                    ? AppTheme.resolve(
-                                        context,
-                                        AppTheme.copperSoft,
-                                      )
-                                    : AppTheme.resolve(
-                                        context,
-                                        AppTheme.primarySoft,
-                                      ),
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Icon(
-                                archived
-                                    ? Icons.archive_outlined
-                                    : _iconForKind(item.kind),
-                                color: archived
-                                    ? AppTheme.resolve(context, AppTheme.copper)
-                                    : AppTheme.resolve(
-                                        context,
-                                        AppTheme.primary,
-                                      ),
-                                size: 21,
-                              ),
+                          : StudioMark(
+                              archived
+                                  ? Icons.archive_outlined
+                                  : _iconForKind(item.kind),
+                              archived
+                                  ? AppTheme.muted
+                                  : switch (item.kind) {
+                                      FileItemKind.pdf => AppTheme.danger,
+                                      FileItemKind.web => AppTheme.steel,
+                                      FileItemKind.image => AppTheme.success,
+                                      FileItemKind.video => AppTheme.copper,
+                                      FileItemKind.text => AppTheme.primary,
+                                      FileItemKind.file => AppTheme.muted,
+                                    },
                             ),
                     ),
                   ),

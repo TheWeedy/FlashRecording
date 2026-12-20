@@ -9,22 +9,22 @@ class AppTheme {
   static const fontFallback = <String>[fontSongti, 'serif'];
   static const fontSansFallback = <String>[fontSongti, 'sans-serif'];
 
-  static const background = Color(0xFFF4F5F8);
+  static const background = Color(0xFFF6F7FA);
   static const surface = Color(0xFFFFFFFF);
-  static const raisedSurface = Color(0xFFEFF1F5);
-  static const ink = Color(0xFF17191D);
-  static const muted = Color(0xFF5D626C);
-  static const faint = Color(0xFF656B75);
-  static const border = Color(0xFFD7DAE0);
-  static const primary = Color(0xFF215FDB);
-  static const primarySoft = Color(0xFFE6EEFF);
-  static const copper = Color(0xFFC06032);
+  static const raisedSurface = Color(0xFFEEF0F5);
+  static const ink = Color(0xFF191D31);
+  static const muted = Color(0xFF525B70);
+  static const faint = Color(0xFF626B80);
+  static const border = Color(0xFFE0E3EC);
+  static const primary = Color(0xFF4945CE);
+  static const primarySoft = Color(0xFFECEBFF);
+  static const copper = Color(0xFFAA5025);
   static const copperSoft = Color(0xFFFFECE0);
-  static const steel = Color(0xFF4E6FB5);
+  static const steel = Color(0xFF3164BD);
   static const steelSoft = Color(0xFFEAF0FF);
   static const sunshine = Color(0xFFF3C84B);
   static const sunshineSoft = Color(0xFFFFF6CF);
-  static const success = Color(0xFF37966F);
+  static const success = Color(0xFF137C68);
   static const warning = Color(0xFFD49325);
   static const danger = Color(0xFFD35261);
 
@@ -33,15 +33,15 @@ class AppTheme {
       ? (_dark[color] ?? color)
       : color;
   static final _dark = <Color, Color>{
-    background: Color(0xFF101114),
-    surface: Color(0xFF202227),
-    raisedSurface: Color(0xFF2B2E35),
+    background: Color(0xFF10121B),
+    surface: Color(0xFF1C2030),
+    raisedSurface: Color(0xFF272C40),
     ink: Color(0xFFF3F4F7),
     muted: Color(0xFFC2C5CD),
     faint: Color(0xFFB2BFBA),
-    border: Color(0xFF626873),
-    primary: Color(0xFF92B6FF),
-    primarySoft: Color(0xFF23385B),
+    border: Color(0xFF394058),
+    primary: Color(0xFFB8B5FF),
+    primarySoft: Color(0xFF343160),
     copper: Color(0xFFFFAC83),
     copperSoft: Color(0xFF49342C),
     steel: Color(0xFFA4BFFF),
@@ -52,6 +52,25 @@ class AppTheme {
     success: Color(0xFF85D7AC),
     warning: Color(0xFFF4C275),
   };
+  // Retain arbitrary tag colors for marks, but ensure readable text on tints.
+  static Color tint(BuildContext c, Color accent, [double strength = .09]) =>
+      Color.alphaBlend(
+        resolve(c, accent).withValues(alpha: strength),
+        resolve(c, surface),
+      );
+
+  static Color legible(BuildContext c, Color accent, {Color? backgroundColor}) {
+    final bg = (backgroundColor ?? tint(c, accent)).computeLuminance() + .05;
+    final original = resolve(c, accent).withValues(alpha: 1);
+    final target = resolve(c, ink);
+    for (int i = 0; i <= 10; i++) {
+      final color = Color.lerp(original, target, i / 10)!;
+      final fg = color.computeLuminance() + .05;
+      if (fg / bg >= 4.5 || bg / fg >= 4.5) return color;
+    }
+    return target;
+  }
+
   static double cardRadius(BuildContext context) {
     final shape = Theme.of(context).cardTheme.shape;
     return shape is RoundedRectangleBorder
@@ -59,8 +78,8 @@ class AppTheme {
         : 13.2;
   }
 
-  static const radiusControl = 16.0;
-  static const radiusSheet = 30.0;
+  static const radiusControl = 12.0;
+  static const radiusSheet = 24.0;
   static const radiusPill = 999.0;
   static const pagePadding = 16.0;
   static const space1 = 6.0;
@@ -73,11 +92,11 @@ class AppTheme {
   static const medium = Duration(milliseconds: 260);
   static const slow = Duration(milliseconds: 520);
   static const motionCurve = Curves.easeOutCubic;
-  static const motionOffset = Offset(0, 0.035);
+  static const motionOffset = Offset(0, 0.025);
 
   static final cardShadow = <BoxShadow>[
     BoxShadow(
-      color: ink.withValues(alpha: 0.035),
+      color: ink.withValues(alpha: 0.025),
       blurRadius: 12,
       offset: const Offset(0, 4),
     ),
@@ -141,7 +160,19 @@ class AppTheme {
               },
             )
           : null,
-      textTheme: textTheme,
+      dividerTheme: DividerThemeData(color: border, thickness: 1, space: 1),
+      focusColor: primary.withValues(alpha: .16),
+      hoverColor: primary.withValues(alpha: .06),
+      textTheme: textTheme.copyWith(
+        titleLarge: textTheme.titleLarge?.copyWith(
+          letterSpacing: -.55,
+          fontWeight: FontWeight.w700,
+        ),
+        titleMedium: textTheme.titleMedium?.copyWith(
+          letterSpacing: -.18,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
       primaryTextTheme: _withFonts(base.primaryTextTheme),
       appBarTheme: AppBarTheme(
         backgroundColor: background,
@@ -238,7 +269,9 @@ class AppTheme {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(radiusControl),
               ),
-              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              textStyle: textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ).copyWith(
               splashFactory: NoSplash.splashFactory,
               foregroundBuilder: (context, states, child) => Transform.scale(
@@ -263,7 +296,9 @@ class AppTheme {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(radiusControl),
               ),
-              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              textStyle: textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ).copyWith(
               splashFactory: NoSplash.splashFactory,
               foregroundBuilder: (context, states, child) => Transform.scale(
@@ -287,7 +322,9 @@ class AppTheme {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(radiusControl),
               ),
-              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              textStyle: textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ).copyWith(
               splashFactory: NoSplash.splashFactory,
               foregroundBuilder: (context, states, child) => Transform.scale(
@@ -305,7 +342,9 @@ class AppTheme {
         style:
             TextButton.styleFrom(
               foregroundColor: primary,
-              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              textStyle: textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ).copyWith(
               splashFactory: NoSplash.splashFactory,
               foregroundBuilder: (context, states, child) => Transform.scale(

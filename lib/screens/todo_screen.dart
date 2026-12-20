@@ -476,22 +476,14 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
     return FadeSlideIn(
       delay: const Duration(milliseconds: 80),
       child: AppPanel(
-        color: AppTheme.resolve(context, AppTheme.raisedSurface),
-        borderColor: AppTheme.resolve(
-          context,
-          AppTheme.sunshine,
-        ).withValues(alpha: 0.35),
+        color: AppTheme.resolve(context, AppTheme.surface),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                FlatIllustrationBadge(
-                  icon: Icons.route_outlined,
-                  color: AppTheme.resolve(context, AppTheme.warning),
-                  size: 48,
-                ),
+                const StudioMark(Icons.auto_awesome_outlined, AppTheme.primary),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -555,7 +547,8 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 420;
+        final compact =
+            constraints.maxWidth < MediaQuery.textScalerOf(context).scale(440);
         final tiles = [
           MetricTile(
             label: l10n.active,
@@ -679,9 +672,18 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                 ),
               ),
               const SizedBox(height: 10),
-              _buildAiPlanPanel(),
-              const SizedBox(height: 10),
               _buildMetricsRow(),
+              const SizedBox(height: 10),
+              AppPanel(
+                padding: EdgeInsets.zero,
+                child: ExpansionTile(
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  leading: const Icon(Icons.auto_awesome_outlined),
+                  title: Text(l10n.aiPlanning),
+                  children: [_buildAiPlanPanel()],
+                ),
+              ),
               const SizedBox(height: 10),
             ],
           ),
@@ -731,8 +733,8 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
   }) {
     final compact = !isDesktopLayout(context);
     final panelPadding = compact
-        ? const EdgeInsets.fromLTRB(44, 11, 10, 11)
-        : const EdgeInsets.fromLTRB(44, 13, 12, 13);
+        ? const EdgeInsets.fromLTRB(30, 14, 14, 12)
+        : const EdgeInsets.fromLTRB(32, 16, 16, 14);
 
     return Padding(
       key: key,
@@ -740,43 +742,23 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
       child: FadeSlideIn(
         delay: Duration(milliseconds: 30 * (index > 8 ? 8 : index)),
         child: AppPanel(
+          color: archived
+              ? AppTheme.surface
+              : AppTheme.tint(context, item.color, .05),
           padding: panelPadding,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
               Positioned(
-                left: -22,
-                top: -13,
-                bottom: -13,
-                child: Container(
-                  width: 2,
-                  decoration: BoxDecoration(
-                    color: item.color.withValues(alpha: 0.28),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: -27,
-                top: 6,
-                child: Container(
-                  width: 12,
-                  height: 12,
+                left: -16,
+                top: 2,
+                bottom: 3,
+                child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: item.color,
-                    borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                    border: Border.all(
-                      color: AppTheme.resolve(context, AppTheme.surface),
-                      width: 2,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: item.color.withValues(alpha: 0.24),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
+                    borderRadius: BorderRadius.circular(4),
                   ),
+                  child: const SizedBox(width: 5),
                 ),
               ),
               Column(
@@ -844,7 +826,6 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           onPressed: () => _sendReminder(item),
                           icon: Icons.alarm_add_outlined,
                           color: AppTheme.resolve(context, AppTheme.steel),
-                          compact: compact,
                         ),
                       if (!archived && !item.isSystem)
                         _buildTaskActionButton(
@@ -852,7 +833,6 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           onPressed: () => _showEditTodoDialog(item),
                           icon: Icons.edit_outlined,
                           color: AppTheme.resolve(context, AppTheme.primary),
-                          compact: compact,
                         ),
                       _buildTaskActionButton(
                         tooltip: context.l10n.changeColorTooltip,
@@ -861,7 +841,6 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                             : () => _showColorDialog(item),
                         icon: Icons.palette_outlined,
                         color: item.color,
-                        compact: compact,
                       ),
                       if (archived)
                         _buildTaskActionButton(
@@ -869,7 +848,6 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           onPressed: () => _restoreTodo(item),
                           icon: Icons.unarchive_outlined,
                           color: AppTheme.resolve(context, AppTheme.primary),
-                          compact: compact,
                         )
                       else if (!item.isSystem)
                         _buildTaskActionButton(
@@ -877,7 +855,6 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           onPressed: () => _archiveTodo(item),
                           icon: Icons.archive_outlined,
                           color: AppTheme.resolve(context, AppTheme.muted),
-                          compact: compact,
                         ),
                     ],
                   ),
@@ -895,37 +872,12 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
     required VoidCallback? onPressed,
     required String tooltip,
     required Color color,
-    required bool compact,
   }) {
-    if (!compact) {
-      return QuietIconButton(
-        icon: icon,
-        onPressed: onPressed,
-        tooltip: tooltip,
-        color: color,
-      );
-    }
-
-    return SizedBox.square(
-      dimension: 36,
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: onPressed,
-        icon: Icon(icon),
-        iconSize: 18,
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-        visualDensity: VisualDensity.compact,
-        color: color,
-        style: IconButton.styleFrom(
-          backgroundColor: AppTheme.resolve(context, AppTheme.raisedSurface),
-          disabledForegroundColor: AppTheme.resolve(context, AppTheme.faint),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-            side: BorderSide(color: AppTheme.resolve(context, AppTheme.border)),
-          ),
-        ),
-      ),
+    return QuietIconButton(
+      icon: icon,
+      onPressed: onPressed,
+      tooltip: tooltip,
+      color: AppTheme.legible(context, color),
     );
   }
 }

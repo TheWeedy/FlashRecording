@@ -408,8 +408,8 @@ $eventLines
                 ),
                 IgnorePointer(
                   child: Container(
-                    width: 86,
-                    height: 86,
+                    width: 106,
+                    height: 106,
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: AppTheme.resolve(context, AppTheme.surface),
@@ -428,43 +428,50 @@ $eventLines
                         ),
                       ],
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (touchedEntry != null) ...[
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (touchedEntry != null) ...[
+                            Text(
+                              centerEntry.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: AppTheme.operationText(
+                                TextStyle(
+                                  color: AppTheme.resolve(
+                                    context,
+                                    AppTheme.muted,
+                                  ),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                          ],
                           Text(
-                            centerEntry.label,
+                            touchedEntry == null
+                                ? _formatCompactDuration(_totalMinutes)
+                                : '${centerPercent.toStringAsFixed(0)}%',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
                             style: AppTheme.operationText(
                               TextStyle(
-                                color: AppTheme.resolve(
+                                color: AppTheme.legible(
                                   context,
-                                  AppTheme.muted,
+                                  centerEntry.color,
+                                  backgroundColor: surface,
                                 ),
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
                               ),
                             ),
                           ),
-                          const SizedBox(height: 5),
                         ],
-                        Text(
-                          touchedEntry == null
-                              ? _formatCompactDuration(_totalMinutes)
-                              : '${centerPercent.toStringAsFixed(0)}%',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTheme.operationText(
-                            TextStyle(
-                              color: centerEntry.color,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -472,18 +479,17 @@ $eventLines
             ),
           ),
         ),
-        const SizedBox(height: 24),
-        Center(
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            alignment: WrapAlignment.center,
-            children: [
-              for (var i = 0; i < entries.length; i++)
-                _LegendChip(entry: entries[i], percent: percentages[i]),
-            ],
+        const SizedBox(height: 12),
+        const Divider(),
+        for (var i = 0; i < entries.length; i++)
+          _LegendRow(
+            entry: entries[i],
+            percent: percentages[i],
+            selected: i == _touchedPieIndex,
+            onTap: () => setState(
+              () => _touchedPieIndex = i == _touchedPieIndex ? -1 : i,
+            ),
           ),
-        ),
         if (touchedEntry != null)
           Container(
             width: double.infinity,
@@ -565,22 +571,14 @@ $eventLines
     return FadeSlideIn(
       delay: const Duration(milliseconds: 120),
       child: AppPanel(
-        color: AppTheme.resolve(context, AppTheme.raisedSurface),
-        borderColor: AppTheme.resolve(
-          context,
-          AppTheme.sunshine,
-        ).withValues(alpha: 0.35),
+        color: AppTheme.resolve(context, AppTheme.surface),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                FlatIllustrationBadge(
-                  icon: Icons.psychology_outlined,
-                  color: AppTheme.resolve(context, AppTheme.warning),
-                  size: 48,
-                ),
+                const StudioMark(Icons.auto_awesome_outlined, AppTheme.primary),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -832,9 +830,9 @@ $eventLines
                   header,
                   _buildSummaryCards(),
                   const SizedBox(height: 12),
-                  _buildAiInsightPanel(),
-                  const SizedBox(height: 12),
                   _buildPieChart(),
+                  const SizedBox(height: 12),
+                  _buildAiInsightPanel(),
                   const SizedBox(height: 12),
                   _buildTimeline(),
                 ],
@@ -886,17 +884,78 @@ class _TagStats {
   }
 }
 
-class _LegendChip extends StatelessWidget {
-  const _LegendChip({required this.entry, required this.percent});
-
+class _LegendRow extends StatelessWidget {
+  const _LegendRow({
+    required this.entry,
+    required this.percent,
+    required this.selected,
+    required this.onTap,
+  });
   final _TagStats entry;
   final double percent;
-
+  final bool selected;
+  final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    return AppChip(
-      label: '${entry.label} ${percent.toStringAsFixed(0)}%',
-      color: entry.color,
+    final radius = BorderRadius.circular(10);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected
+            ? AppTheme.tint(context, entry.color)
+            : Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: radius,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      selected ? Icons.check_circle_rounded : Icons.circle,
+                      size: 13,
+                      color: entry.color,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        entry.label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    Text(
+                      '${percent.toStringAsFixed(0)}%',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                ExcludeSemantics(
+                  child: LinearProgressIndicator(
+                    value: (percent / 100).clamp(0, 1),
+                    minHeight: 5,
+                    borderRadius: radius,
+                    color: entry.color,
+                    backgroundColor: AppTheme.resolve(
+                      context,
+                      AppTheme.raisedSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
