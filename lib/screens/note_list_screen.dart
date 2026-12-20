@@ -346,7 +346,7 @@ class NoteListScreenState extends State<NoteListScreen>
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(
                               fontWeight: FontWeight.w800,
-                              height: 1.16,
+                              height: 1.35,
                             ),
                       ),
                       const SizedBox(height: 5),
@@ -358,14 +358,16 @@ class NoteListScreenState extends State<NoteListScreen>
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: AppTheme.resolve(context, AppTheme.muted),
-                          height: 1.45,
+                          height: 1.55,
+                          fontSize: 15,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
                       const SizedBox(height: 7),
                       Text(
                         _formatDateTime(note.updatedAt),
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          height: 1.4,
                           color: AppTheme.resolve(context, AppTheme.muted),
                         ),
                       ),

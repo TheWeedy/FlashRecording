@@ -306,6 +306,9 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
+    expect(find.text('跑步'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('habit-disclosure')));
+    await t.pumpAndSettle();
     await t.tap(find.text('跑步'));
     await t.pumpAndSettle();
     expect(find.text('100%'), findsOneWidget);
@@ -370,6 +373,9 @@ void main() {
     await t.tap(find.byTooltip('更多操作'));
     await t.pumpAndSettle();
     await t.tap(find.text('恢复习惯'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('500/500 ml'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('habit-disclosure')));
     await t.pumpAndSettle();
     expect(find.textContaining('500/500 ml'), findsOneWidget);
     expect((await PlanStore.load()).single.logs[dateKey(day)]['count'], 500);

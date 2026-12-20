@@ -461,6 +461,19 @@ class _SettingsScreenState extends State<_SettingsPage> {
     onChanged: (value) =>
         _savePreferences(_preferences.copyWith(darkMode: value)),
   );
+  Widget _aboutHeading() => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Semantics(
+        header: true,
+        child: Text(
+          context.l10n.ui('关于应用', 'About', 'このアプリについて'),
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+      ),
+    ),
+  );
   Widget _appearancePanel() => AppPanel(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -474,6 +487,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
         ),
         ..._appearanceControls(),
         ListTile(
+          leading: const Icon(Icons.rounded_corner),
           title: Text(context.l10n.ui('卡片圆角', 'Card corners', 'カードの角丸')),
           trailing: DropdownButton<int>(
             value: _preferences.cardRadiusPercent,
@@ -523,6 +537,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
       onChanged: (v) => _savePreferences(_preferences.copyWith(stillMode: v)),
     ),
     ListTile(
+      leading: const Icon(Icons.format_size),
       title: Text(context.l10n.ui('界面字号', 'Interface text size', '画面の文字サイズ')),
       trailing: DropdownButton<int>(
         value: _preferences.uiPercent,
@@ -875,6 +890,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Column(
               children: [
+                _aboutHeading(),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(
@@ -1310,6 +1326,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
                     ),
                     child: Column(
                       children: [
+                        _aboutHeading(),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           leading: Icon(

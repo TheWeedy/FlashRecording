@@ -750,7 +750,9 @@ $eventLines
               );
             }
 
-            if (isLandscape) {
+            if (isLandscape &&
+                constraints.maxWidth >= 740 &&
+                MediaQuery.textScalerOf(context).scale(14) <= 18) {
               return RefreshIndicator(
                 onRefresh: widget.onRefresh,
                 child: SingleChildScrollView(

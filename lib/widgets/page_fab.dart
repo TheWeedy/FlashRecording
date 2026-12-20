@@ -160,86 +160,85 @@ class ContextualActionFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 2, bottom: 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          AnimatedSwitcher(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : AppTheme.medium,
-            switchInCurve: AppTheme.motionCurve,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, animation) {
-              final curved = CurvedAnimation(
-                parent: animation,
-                curve: AppTheme.motionCurve,
-                reverseCurve: Curves.easeInCubic,
-              );
-              return FadeTransition(
-                opacity: curved,
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.82, end: 1).animate(curved),
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0, 0.16),
-                      end: Offset.zero,
-                    ).animate(curved),
-                    child: child,
-                  ),
+    // endFloat already includes a 16 dp margin above the navigation bar
+    // and inside the trailing safe edge. Avoid adding a second inset.
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        AnimatedSwitcher(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : AppTheme.medium,
+          switchInCurve: AppTheme.motionCurve,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: AppTheme.motionCurve,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.82, end: 1).animate(curved),
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.16),
+                    end: Offset.zero,
+                  ).animate(curved),
+                  child: child,
                 ),
-              );
-            },
-            child: Column(
-              key: ValueKey(_actionsSignature(actions)),
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (var i = 0; i < actions.length; i++) ...[
-                  _ContextualSmallFab(
-                    action: actions[i],
-                    delay: Duration(milliseconds: 32 * i),
-                  ),
-                  const SizedBox(height: 12),
-                ],
+              ),
+            );
+          },
+          child: Column(
+            key: ValueKey(_actionsSignature(actions)),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (var i = 0; i < actions.length; i++) ...[
+                _ContextualSmallFab(
+                  action: actions[i],
+                  delay: Duration(milliseconds: 32 * i),
+                ),
+                const SizedBox(height: 12),
               ],
-            ),
+            ],
           ),
-          AnimatedSwitcher(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : AppTheme.medium,
-            switchInCurve: AppTheme.motionCurve,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, animation) {
-              final curved = CurvedAnimation(
-                parent: animation,
-                curve: AppTheme.motionCurve,
-                reverseCurve: Curves.easeInCubic,
-              );
-              return FadeTransition(
-                opacity: curved,
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.72, end: 1).animate(curved),
-                  child: RotationTransition(
-                    turns: Tween<double>(begin: -0.08, end: 0).animate(curved),
-                    child: child,
-                  ),
+        ),
+        AnimatedSwitcher(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : AppTheme.medium,
+          switchInCurve: AppTheme.motionCurve,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: AppTheme.motionCurve,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.72, end: 1).animate(curved),
+                child: RotationTransition(
+                  turns: Tween<double>(begin: -0.08, end: 0).animate(curved),
+                  child: child,
                 ),
-              );
-            },
-            child: _ContextualMainFab(
-              key: ValueKey(_mainFabSignature(icon, isDestructive, onPressed)),
-              tooltip: tooltip,
-              icon: icon,
-              onPressed: onPressed,
-              isDestructive: isDestructive,
-            ),
+              ),
+            );
+          },
+          child: _ContextualMainFab(
+            key: ValueKey(_mainFabSignature(icon, isDestructive, onPressed)),
+            tooltip: tooltip,
+            icon: icon,
+            onPressed: onPressed,
+            isDestructive: isDestructive,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

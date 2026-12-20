@@ -627,21 +627,65 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   }
 
   Widget _buildImagePreview() {
-    final file = File(_item.localPath);
+    final l = context.l10n;
+    final path = _item.localPath;
+    Widget unavailable(String message) => Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          const Icon(Icons.broken_image_outlined, size: 32),
+          const SizedBox(height: 8),
+          Text(
+            l.imageUnavailable,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          Text(message, textAlign: TextAlign.center),
+          if (_item.markdownPath.isNotEmpty)
+            TextButton.icon(
+              onPressed: () => setState(() => _imageMode = _ImageViewMode.ocr),
+              icon: const Icon(Icons.document_scanner_outlined),
+              label: Text(l.ocrText),
+            ),
+        ],
+      ),
+    );
     return AppPanel(
       padding: const EdgeInsets.all(8),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-        child: Image.file(
-          file,
-          fit: BoxFit.contain,
-          errorBuilder: (_, _, _) => EmptyState(
-            icon: Icons.broken_image_outlined,
-            title: context.l10n.imageUnavailable,
-            message: context.l10n.imageUnavailableBody,
-          ),
-        ),
-      ),
+      child: path.trim().isEmpty
+          ? unavailable(
+              l.ui(
+                '此记录没有本机图片路径。',
+                'No local image path is recorded.',
+                'ローカル画像のパスがありません。',
+              ),
+            )
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+              child: Image.file(
+                File(path),
+                fit: BoxFit.contain,
+                errorBuilder: (_, error, _) => unavailable(
+                  error is PathNotFoundException
+                      ? l.ui(
+                          '在记录的位置未找到图片。',
+                          'Image not found at the recorded location.',
+                          '指定の場所に画像がありません。',
+                        )
+                      : error is FileSystemException
+                      ? l.ui(
+                          '本机读取失败，请检查文件和访问权限。',
+                          'Read failed. Check the file and access permissions.',
+                          'ファイルとアクセス権を確認してください。',
+                        )
+                      : l.ui(
+                          '预览失败。请检查原图及其格式。',
+                          'Preview failed. Check the original image and its format.',
+                          '画像と形式を確認してください。',
+                        ),
+                ),
+              ),
+            ),
     );
   }
 

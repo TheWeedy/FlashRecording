@@ -774,7 +774,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                           style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(
                                 fontWeight: FontWeight.w900,
-                                height: 1.18,
+                                height: 1.4,
                               ),
                         ),
                       ),
@@ -786,7 +786,7 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                         ),
                     ],
                   ),
-                  SizedBox(height: compact ? 4 : 7),
+                  SizedBox(height: compact ? 7 : 9),
                   Row(
                     children: [
                       Icon(
@@ -808,7 +808,8 @@ ${_archivedTodos.isEmpty ? '- 无' : _archivedTodos.map(itemLine).join('\n')}
                                   context,
                                   AppTheme.muted,
                                 ),
-                                fontSize: compact ? 12 : null,
+                                fontSize: 14,
+                                height: 1.45,
                                 fontWeight: FontWeight.w600,
                               ),
                         ),

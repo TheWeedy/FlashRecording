@@ -1188,6 +1188,16 @@ $content
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, box) {
+                    final outline =
+                        _supportsOutline(context, box) && _showOutline;
+                    final panelWidth = box.maxWidth < 760 ? 150.0 : 205.0;
+                    final available =
+                        box.maxWidth - (outline ? panelWidth + 1 : 0);
+                    final inset = available < 360
+                        ? 16.0
+                        : available < 480
+                        ? 24.0
+                        : ((available - 760) / 2).clamp(32.0, available / 2);
                     final field = QuillEditor.basic(
                       controller: _quillController,
                       focusNode: _editorFocusNode,
@@ -1200,9 +1210,9 @@ $content
                         ),
                         contextMenuBuilder: _buildEditorContextMenu,
                         padding: EdgeInsets.fromLTRB(
+                          inset,
                           18,
-                          18,
-                          18,
+                          inset,
                           box.maxHeight * 2 + _extraSpace,
                         ),
                       ),
@@ -1235,11 +1245,8 @@ $content
                     );
                     return Row(
                       children: [
-                        if (_supportsOutline(context, box) && _showOutline) ...[
-                          SizedBox(
-                            width: box.maxWidth < 760 ? 150 : 205,
-                            child: _outline(),
-                          ),
+                        if (outline) ...[
+                          SizedBox(width: panelWidth, child: _outline()),
                           const VerticalDivider(width: 1),
                         ],
                         Expanded(child: editor),

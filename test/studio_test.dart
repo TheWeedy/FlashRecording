@@ -62,9 +62,25 @@ void main() {
             ].indexOf(title)],
       });
     }
+    await db.insert('file_items', {
+      'id': 'scan',
+      'title': 'Scan',
+      'kind': 'image',
+      'created_at': stamp,
+      'updated_at': DateTime.now()
+          .add(const Duration(minutes: 1))
+          .toIso8601String(),
+      'plain_text_preview': '#@~ OCR noise',
+      'markdown_path': 'test-only.md',
+    });
     if (export) {
       for (final family in ['Roboto', 'sans-serif', 'Ahem']) {
         final loader = FontLoader(family);
+        if (family == 'sans-serif') {
+          loader.addFont(
+            rootBundle.load('assets/fonts/NotoSerifCJKsc-Regular.otf'),
+          );
+        }
         for (final style in ['Arial', 'Arial Bold']) {
           loader.addFont(
             File(
@@ -106,6 +122,8 @@ void main() {
     }
   });
   for (final spec in [
+    (555.0, 385.0, false, 1.0, 'window'),
+    (555.0, 385.0, true, 1.35, 'window-dark'),
     (390.0, 844.0, false, 1.0, 'phone'),
     (320.0, 700.0, true, 1.5, 'large'),
     (820.0, 580.0, false, 1.0, 'compact'),
@@ -131,7 +149,11 @@ void main() {
             hours: i.isEven ? 1 : 0,
             minutes: 15 + i * 4,
             description: name,
-            note: i == 0 ? 'Review the revised navigation flow.' : '',
+            note: i == 0
+                ? (spec.$5 == 'window-dark'
+                      ? '多行备注 Long record. ' * 90
+                      : 'Review the revised navigation flow.')
+                : '',
             addedAt: RecordDay.today.add(Duration(hours: 16 - i * 2)),
             type: EventType.values[i % 3],
             linkedTodoId: ['system-work', 'system-study', 'system-play'][i % 3],
@@ -187,9 +209,13 @@ void main() {
         expect(t.takeException(), isNull, reason: 'page $index');
         if (index == 0) expect(find.text('5:30'), findsWidgets);
         if (index == 2 || index == 4) {
-          expect(find.text('Design review'), findsWidgets);
+          expect(
+            find.text(index == 4 ? 'Scan' : 'Design review'),
+            findsWidgets,
+          );
         }
-        if (export) {
+        Future<void> snap(String suffix) async {
+          if (!export) return;
           await t.runAsync(() async {
             final image =
                 await (key.currentContext!.findRenderObject()
@@ -197,10 +223,74 @@ void main() {
                     .toImage();
             final png = await image.toByteData(format: ui.ImageByteFormat.png);
             await File(
-              'previews/${spec.$5}-${['entries', 'insights', 'notes', 'tasks', 'files'][index]}.png',
+              'previews/${spec.$5}-${['entries', 'insights', 'notes', 'tasks', 'files'][index]}$suffix.png',
             ).writeAsBytes(png!.buffer.asUint8List());
             image.dispose();
           });
+        }
+
+        await snap('');
+        if (index != 1) {
+          final button = find.byType(FloatingActionButton);
+          expect(button, findsOneWidget);
+          final page = find.byWidget(body);
+          void checkFloatingMargins() {
+            expect(
+              t.getBottomLeft(page).dy - t.getBottomLeft(button).dy,
+              closeTo(16, 0.1),
+            );
+            expect(t.getBottomRight(button).dx, closeTo(spec.$1 - 16, 0.1));
+          }
+
+          checkFloatingMargins();
+          if (spec.$5.startsWith('window')) {
+            final scroll = find
+                .descendant(of: page, matching: find.byType(Scrollable))
+                .first;
+            await t.drag(scroll, const Offset(0, -180));
+            await t.pumpAndSettle();
+            checkFloatingMargins();
+            await snap('-scroll');
+            if (index == 0) {
+              await t.ensureVisible(find.text('Prototype review'));
+              await t.pumpAndSettle();
+              await t.tap(find.text('Prototype review'));
+              await t.pumpAndSettle();
+              expect(find.byType(Dialog), findsOneWidget);
+              await snap('-detail');
+              if (spec.$3) {
+                final detail = find
+                    .descendant(
+                      of: find.byType(Dialog),
+                      matching: find.byType(Scrollable),
+                    )
+                    .first;
+                final position = t.state<ScrollableState>(detail).position;
+                expect(position.maxScrollExtent, greaterThan(0));
+                position.jumpTo(position.maxScrollExtent);
+                await t.pumpAndSettle();
+                await snap('-detail-end');
+              }
+              await t.tap(find.byIcon(Icons.close).last);
+              await t.pumpAndSettle();
+            }
+          }
+          if (index == 4) {
+            expect(find.textContaining('OCR noise'), findsNothing);
+            if (spec.$5 == 'window') {
+              expect(find.textContaining('Source: OCR'), findsWidgets);
+            }
+          }
+          if (spec.$5.startsWith('window')) {
+            final viewport = find
+                .descendant(of: page, matching: find.byType(Scrollable))
+                .first;
+            final position = t.state<ScrollableState>(viewport).position;
+            position.jumpTo(position.maxScrollExtent);
+            await t.pumpAndSettle();
+            checkFloatingMargins();
+            await snap('-end');
+          }
         }
         if (spec.$5 == 'phone' && index == 1) {
           final work = find.text('Work').first;

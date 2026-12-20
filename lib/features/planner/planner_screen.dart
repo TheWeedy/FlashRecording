@@ -20,13 +20,27 @@ import '../../theme/app_theme.dart';
 
 enum _PlanAction { edit, delete, history, duplicate, style, archive }
 
+// Owned by the navigation shell: survives PageView disposal, not persisted to user settings.
+class HabitDisclosure {
+  DateTime? _day;
+  bool? _manual;
+  bool collapsed(DateTime day, int due, int done) =>
+      (_day == day ? _manual : null) ?? (due > 0 && done == due);
+  void toggle(DateTime day, int due, int done) {
+    _manual = !collapsed(day, due, done);
+    _day = day;
+  }
+}
+
 class PlannerScreen extends StatefulWidget {
   const PlannerScreen({
     super.key,
     this.widgetAction,
+    this.disclosure,
     this.loadEntries = PlanStore.load,
   });
   final String? widgetAction;
+  final HabitDisclosure? disclosure;
   final Future<List<PlanEntry>> Function() loadEntries;
   @override
   State<PlannerScreen> createState() => _PlannerScreenState();
@@ -45,7 +59,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   bool busy = false;
   bool launched = false;
   int weekOffset = 0;
-  bool habitsCollapsed = false;
+  final _localDisclosure = HabitDisclosure();
   bool showCompleted = false;
   final views = List.generate(4, (_) => MatrixView());
   String viewKey(int q) => 'planner.matrix.view.$q';
@@ -903,9 +917,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   );
   Widget habitCard(PlanEntry e, List<DateTime> week) {
     final info = ListTile(
-      dense: true,
-      minVerticalPadding: 0,
-      visualDensity: VisualDensity.compact,
+      minVerticalPadding: 6,
       minLeadingWidth: 30,
       horizontalTitleGap: 8,
       leading: SizedBox.square(
@@ -940,7 +952,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     ),
                   ),
                   SizedBox(
-                    height: 34,
+                    height: 46,
                     child: dayButton(e, d, () => tick(e, d)),
                   ),
                 ],
@@ -952,7 +964,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return card(
       LayoutBuilder(
         builder: (c, b) {
-          if (b.maxWidth >= 590 && MediaQuery.textScalerOf(c).scale(14) <= 18) {
+          if (b.maxWidth >= 690 && MediaQuery.textScalerOf(c).scale(14) <= 18) {
             return Row(
               children: [
                 Expanded(child: info),
@@ -961,7 +973,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ],
             );
           }
-          return Column(children: [info, dates]);
+          return Column(children: [info, const SizedBox(height: 8), dates]);
         },
       ),
       compact: true,
@@ -969,7 +981,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
   }
 
   Widget card(Widget child, {bool compact = false}) => AppPanel(
-    padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 3 : 6),
+    padding: EdgeInsets.symmetric(
+      horizontal: compact ? 14 : 10,
+      vertical: compact ? 10 : 6,
+    ),
     child: Material(type: MaterialType.transparency, child: child),
   );
   Color accent(int q) {
@@ -1151,7 +1166,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
       builder: (c, b) {
         final slim = b.maxWidth < 305;
         final dense =
-            b.maxWidth < 166 ||
+            b.maxWidth < 196 ||
             (slim &&
                 (rule.filtered || MediaQuery.textScalerOf(c).scale(13) > 14));
         return StatefulBuilder(
@@ -1170,10 +1185,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     style: IconButton.styleFrom(
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    constraints: BoxConstraints.tightFor(
-                      width: slim ? 32 : 38,
-                      height: 36,
-                    ),
+                    constraints: BoxConstraints.tightFor(width: 44, height: 44),
                     iconSize: 20,
                     color: tone,
                     onPressed: () => quickAdd(q, button),
@@ -1194,7 +1206,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     color: tone,
                   ),
                   style: IconButton.styleFrom(
-                    minimumSize: Size(slim ? 32 : 38, 36),
+                    minimumSize: const Size(44, 44),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: EdgeInsets.zero,
                   ),
@@ -1218,7 +1230,18 @@ class _PlannerScreenState extends State<PlannerScreen> {
               onTap: expanded ? null : () => openQuadrant(q),
               child: Row(
                 children: [
-                  if (!slim) ...[marker(q), const SizedBox(width: 7)],
+                  if (!slim)
+                    marker(q)
+                  else
+                    Container(
+                      width: 4,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        color: tone,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       quadrantName(q, compact: slim),
@@ -1247,7 +1270,6 @@ class _PlannerScreenState extends State<PlannerScreen> {
             final header = Container(
               decoration: BoxDecoration(
                 color: AppTheme.tint(c, tone, hover ? .17 : .09),
-                border: Border(left: BorderSide(color: tone, width: 3)),
               ),
               padding: EdgeInsets.only(
                 left: slim ? 7 : 10,
@@ -1307,68 +1329,76 @@ class _PlannerScreenState extends State<PlannerScreen> {
                                     style: Theme.of(c).textTheme.bodySmall,
                                   ),
                                 )
-                              : ListView.builder(
-                                  primary: false,
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: slim ? 4 : 8,
-                                  ),
-                                  itemCount: rows.length,
-                                  itemBuilder: (c, i) {
-                                    final row = rows[i];
-                                    if (row is PlanEntry) {
-                                      return _row(
-                                        row,
-                                        slim && !expanded
-                                            ? smallTask(row, q)
-                                            : wideTask(row),
-                                      );
-                                    }
-                                    final key = '$q:$row',
-                                        hidden = collapsed.contains(key);
-                                    return InkWell(
-                                      onTap: () => _updateRows(() {
-                                        if (!collapsed.remove(key)) {
-                                          collapsed.add(key);
-                                        }
-                                      }),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 4,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            AnimatedRotation(
-                                              turns: hidden ? -.25 : 0,
-                                              duration: planMotion(
-                                                context,
-                                                210,
+                              : _MatrixList(
+                                  open: expanded ? null : () => openQuadrant(q),
+                                  builder: (controller) => ListView.builder(
+                                    controller: controller,
+                                    primary: false,
+                                    padding: EdgeInsets.fromLTRB(
+                                      slim ? 4 : 8,
+                                      4,
+                                      12,
+                                      18,
+                                    ),
+                                    itemCount: rows.length,
+                                    itemBuilder: (c, i) {
+                                      final row = rows[i];
+                                      if (row is PlanEntry) {
+                                        return _row(
+                                          row,
+                                          slim && !expanded
+                                              ? smallTask(row, q)
+                                              : wideTask(row),
+                                        );
+                                      }
+                                      final key = '$q:$row',
+                                          hidden = collapsed.contains(key);
+                                      return InkWell(
+                                        onTap: () => _updateRows(() {
+                                          if (!collapsed.remove(key)) {
+                                            collapsed.add(key);
+                                          }
+                                        }),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 4,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              AnimatedRotation(
+                                                turns: hidden ? -.25 : 0,
+                                                duration: planMotion(
+                                                  context,
+                                                  210,
+                                                ),
+                                                child: const Icon(
+                                                  Icons.arrow_drop_down,
+                                                  size: 18,
+                                                ),
                                               ),
-                                              child: const Icon(
-                                                Icons.arrow_drop_down,
-                                                size: 18,
-                                              ),
-                                            ),
-                                            Expanded(
-                                              child: Text(
-                                                '${rule.label(l, row as String)}  ${groups[row]!.length}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: Theme.of(c)
-                                                    .textTheme
-                                                    .labelSmall
-                                                    ?.copyWith(
-                                                      color: AppTheme.resolve(
-                                                        c,
-                                                        AppTheme.muted,
+                                              Expanded(
+                                                child: Text(
+                                                  '${rule.label(l, row as String)}  ${groups[row]!.length}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: Theme.of(c)
+                                                      .textTheme
+                                                      .labelSmall
+                                                      ?.copyWith(
+                                                        color: AppTheme.resolve(
+                                                          c,
+                                                          AppTheme.muted,
+                                                        ),
                                                       ),
-                                                    ),
+                                                ),
                                               ),
-                                            ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                    );
-                                  },
+                                      );
+                                    },
+                                  ),
                                 ),
                         ),
                       ],
@@ -1528,13 +1558,19 @@ class _PlannerScreenState extends State<PlannerScreen> {
     }
     final scheduled = habits.where((h) => h.scheduled(today)).toList();
     final finished = scheduled.where((h) => h.complete(today)).length;
+    final disclosure = widget.disclosure ?? _localDisclosure;
+    final habitsCollapsed = disclosure.collapsed(
+      today,
+      scheduled.length,
+      finished,
+    );
     return SafeArea(
       child: LayoutBuilder(
         builder: (c, box) => ListView(
           padding: EdgeInsets.fromLTRB(
-            box.maxWidth >= 640 ? 24 : 12,
-            12,
-            box.maxWidth >= 640 ? 24 : 12,
+            box.maxWidth >= 640 ? 24 : 16,
+            16,
+            box.maxWidth >= 640 ? 24 : 16,
             48,
           ),
           children: [
@@ -1568,8 +1604,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
               if (habits.isNotEmpty || archive.isNotEmpty)
                 InkWell(
-                  onTap: () =>
-                      setState(() => habitsCollapsed = !habitsCollapsed),
+                  key: const ValueKey("habit-disclosure"),
+                  onTap: () => setState(
+                    () => disclosure.toggle(today, scheduled.length, finished),
+                  ),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 48),
                     margin: const EdgeInsets.only(top: 8),
@@ -1675,8 +1713,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
                           (bounds.maxWidth /
                                   (MediaQuery.textScalerOf(context).scale(14) <=
                                           18
-                                      ? 355
-                                      : 465))
+                                      ? 390
+                                      : 490))
                               .floor()
                               .clamp(1, groups[group]!.length.clamp(1, 3));
                       final width =
@@ -1685,7 +1723,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Wrap(
                           spacing: 12,
-                          runSpacing: 6,
+                          runSpacing: 14,
                           children: [
                             for (final e in groups[group]!)
                               SizedBox(
@@ -1723,6 +1761,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
             SectionHeader(
               compact: true,
               trailing: PopupMenuButton<bool>(
+                padding: EdgeInsets.zero,
                 tooltip: context.l10n.ui(
                   '四象限显示选项',
                   'Matrix options',
@@ -1783,6 +1822,73 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+// Reserve a separate footer only when the scroll extent exceeds the viewport.
+class _MatrixList extends StatefulWidget {
+  const _MatrixList({required this.open, required this.builder});
+  final VoidCallback? open;
+  final Widget Function(ScrollController) builder;
+  @override
+  State<_MatrixList> createState() => _MatrixListState();
+}
+
+class _MatrixListState extends State<_MatrixList> {
+  final controller = ScrollController();
+  bool overflow = false;
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final more = context.l10n.ui('查看全部', 'Show all', 'すべて表示');
+    return Column(
+      children: [
+        Expanded(
+          child: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (n) {
+              if (n.depth == 0 && widget.open != null) {
+                final next = n.metrics.maxScrollExtent > (overflow ? 40 : 0);
+                if (next != overflow) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) setState(() => overflow = next);
+                  });
+                }
+              }
+              return false;
+            },
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(
+                context,
+              ).copyWith(scrollbars: false),
+              child: Scrollbar(
+                controller: controller,
+                thumbVisibility: true,
+                interactive: true,
+                child: widget.builder(controller),
+              ),
+            ),
+          ),
+        ),
+        if (overflow && widget.open != null)
+          SizedBox(
+            height: 40,
+            width: double.infinity,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
+              onPressed: widget.open,
+              icon: const Icon(Icons.open_in_full, size: 16),
+              label: Text(more, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+      ],
     );
   }
 }

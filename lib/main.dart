@@ -168,6 +168,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       GlobalKey<NoteListScreenState>();
   final GlobalKey<TodoScreenState> _todosKey = GlobalKey<TodoScreenState>();
   final GlobalKey<FilesScreenState> _filesKey = GlobalKey<FilesScreenState>();
+  final _habitDisclosure = HabitDisclosure();
   final PageFabController _fabController = PageFabController();
   late final PageController _pageController;
   int _currentIndex = 0;
@@ -615,7 +616,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       ),
       TodoScreen(key: _todosKey, fabController: _fabController, pageIndex: 3),
       FilesScreen(key: _filesKey, fabController: _fabController, pageIndex: 4),
-      const PlannerScreen(),
+      PlannerScreen(disclosure: _habitDisclosure),
     ];
 
     return PopScope(

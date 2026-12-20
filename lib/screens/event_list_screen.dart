@@ -930,7 +930,7 @@ class _EntryDetailDialog extends StatelessWidget {
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: 520,
-          maxHeight: media.height * 0.76,
+          maxHeight: media.height * 0.88,
         ),
         child: Material(
           color: AppTheme.resolve(context, AppTheme.surface),
@@ -972,9 +972,9 @@ class _EntryDetailDialog extends StatelessWidget {
                             timestamp,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.bodySmall?.copyWith(
+                            style: theme.bodyMedium?.copyWith(
+                              height: 1.45,
                               color: AppTheme.resolve(context, AppTheme.muted),
-                              height: 1.35,
                             ),
                           ),
                         ],
@@ -1002,30 +1002,7 @@ class _EntryDetailDialog extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    AppChip(
-                      icon: Icons.sell_outlined,
-                      label: tag,
-                      color: color,
-                      maxWidth: media.width * 0.72,
-                    ),
-                    AppChip(
-                      icon: Icons.timelapse,
-                      label: event.displayDuration,
-                      color: AppTheme.resolve(context, AppTheme.steel),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Divider(
-                  color: AppTheme.resolve(context, AppTheme.border),
-                  height: 1,
-                ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 Flexible(
                   child: SingleChildScrollView(
                     keyboardDismissBehavior:
@@ -1033,6 +1010,26 @@ class _EntryDetailDialog extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            AppChip(
+                              icon: Icons.sell_outlined,
+                              label: tag,
+                              color: color,
+                              maxWidth: media.width * .72,
+                            ),
+                            AppChip(
+                              icon: Icons.timelapse,
+                              label: event.displayDuration,
+                              color: AppTheme.resolve(context, AppTheme.steel),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        const Divider(),
+                        const SizedBox(height: 14),
                         _DetailBlock(
                           label: context.l10n.description,
                           child: SelectableText(
@@ -1122,7 +1119,7 @@ class _DetailBlock extends StatelessWidget {
       children: [
         Text(
           label.toUpperCase(),
-          style: theme.labelSmall?.copyWith(
+          style: theme.labelLarge?.copyWith(
             color: AppTheme.resolve(context, AppTheme.copper),
             fontWeight: FontWeight.w800,
           ),
@@ -1167,7 +1164,7 @@ class _DetailMetaRow extends StatelessWidget {
           const SizedBox(width: 9),
           Text(
             label,
-            style: theme.labelMedium?.copyWith(
+            style: theme.labelLarge?.copyWith(
               color: AppTheme.resolve(context, AppTheme.primary),
               fontWeight: FontWeight.w800,
             ),
@@ -1182,7 +1179,8 @@ class _DetailMetaRow extends StatelessWidget {
               style: theme.bodyMedium?.copyWith(
                 color: AppTheme.resolve(context, AppTheme.ink),
                 fontWeight: FontWeight.w700,
-                height: 1.25,
+                height: 1.4,
+                fontSize: 17,
               ),
             ),
           ),
@@ -1248,7 +1246,7 @@ class _EntryCard extends StatelessWidget {
           onTap: onTap,
           onLongPress: onLongPress,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 14, 14, 14),
+            padding: const EdgeInsets.fromLTRB(14, 16, 16, 16),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1268,7 +1266,8 @@ class _EntryCard extends StatelessWidget {
                       const SizedBox(height: 4),
                       Text(
                         _dateLabel,
-                        style: theme.bodySmall?.copyWith(
+                        style: theme.bodyMedium?.copyWith(
+                          height: 1.45,
                           color: AppTheme.resolve(context, AppTheme.muted),
                         ),
                       ),
@@ -1294,7 +1293,8 @@ class _EntryCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
-                          height: 1.25,
+                          height: 1.4,
+                          fontSize: 17,
                         ),
                       ),
                       if (event.note.isNotEmpty) ...[
@@ -1303,7 +1303,8 @@ class _EntryCard extends StatelessWidget {
                           event.note,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.bodySmall?.copyWith(
+                          style: theme.bodyMedium?.copyWith(
+                            height: 1.45,
                             color: AppTheme.resolve(context, AppTheme.muted),
                           ),
                         ),
@@ -1317,7 +1318,7 @@ class _EntryCard extends StatelessWidget {
                           AppChip(label: tag, color: color),
                           Text(
                             event.displayDuration,
-                            style: theme.labelMedium?.copyWith(
+                            style: theme.labelLarge?.copyWith(
                               color: tone,
                               fontWeight: FontWeight.w700,
                             ),

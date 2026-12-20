@@ -1311,6 +1311,15 @@ class FilesScreenState extends State<FilesScreen>
     required bool stretch,
   }) {
     return ChoiceChip(
+      labelStyle: Theme.of(context).textTheme.titleSmall?.copyWith(
+        fontSize: 15,
+        height: 1.35,
+        color: AppTheme.resolve(
+          context,
+          selected ? AppTheme.primary : AppTheme.muted,
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       avatar: Icon(
         selected ? Icons.check_circle_rounded : icon,
         size: 18,
@@ -1513,9 +1522,7 @@ class FilesScreenState extends State<FilesScreen>
                 ),
                 const SizedBox(height: AppTheme.space3),
                 SelectableText(
-                  item.plainTextPreview.isEmpty
-                      ? '${item.kind.label} item'
-                      : item.plainTextPreview,
+                  _filePreview(item),
                   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                     color: AppTheme.resolve(context, AppTheme.ink),
                     height: 1.5,
@@ -1709,11 +1716,16 @@ class FilesScreenState extends State<FilesScreen>
   Widget _buildSearch({bool visible = true}) {
     final search = TextField(
       controller: _searchController,
+      style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.45),
       enabled: visible,
       textInputAction: TextInputAction.search,
       onChanged: (_) => _scheduleSearchLoad(),
       decoration: InputDecoration(
         prefixIcon: const Icon(Icons.search),
+        contentPadding: const EdgeInsets.symmetric(
+          vertical: 16,
+          horizontal: 14,
+        ),
         hintText: context.l10n.searchFiles,
         suffixIcon: _searchController.text.isEmpty
             ? null
@@ -1742,6 +1754,19 @@ class FilesScreenState extends State<FilesScreen>
     return _buildFilterChoices(vertical: false);
   }
 
+  String _filePreview(FileItem item) {
+    if (item.kind == FileItemKind.image && item.markdownPath.isNotEmpty) {
+      return context.l10n.ui(
+        '来源：OCR 自动识别 · 打开查看原文',
+        'Source: OCR · Open to read the original text',
+        '出典：OCR 自動認識・開いて原文を表示',
+      );
+    }
+    return item.plainTextPreview.isEmpty
+        ? '${item.kind.label} item'
+        : item.plainTextPreview;
+  }
+
   Widget _buildItemCard(FileItem item, int index) {
     final selected = _selectedIds.contains(item.id);
     final isSelectionMode = _selectedIds.isNotEmpty;
@@ -1765,7 +1790,7 @@ class FilesScreenState extends State<FilesScreen>
             onLongPress: () => _toggleSelection(item.id),
             borderRadius: BorderRadius.circular(AppTheme.cardRadius(context)),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
+              padding: const EdgeInsets.fromLTRB(14, 16, 12, 16),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1813,7 +1838,8 @@ class FilesScreenState extends State<FilesScreen>
                                 style: Theme.of(context).textTheme.titleMedium
                                     ?.copyWith(
                                       fontWeight: FontWeight.w800,
-                                      height: 1.18,
+                                      height: 1.35,
+                                      fontSize: 17,
                                     ),
                               ),
                             ),
@@ -1834,7 +1860,7 @@ class FilesScreenState extends State<FilesScreen>
                                 _sourceLabel(item),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall
+                                style: Theme.of(context).textTheme.bodyMedium
                                     ?.copyWith(
                                       color: AppTheme.resolve(
                                         context,
@@ -1848,9 +1874,7 @@ class FilesScreenState extends State<FilesScreen>
                         ),
                         const SizedBox(height: 7),
                         Text(
-                          item.plainTextPreview.isEmpty
-                              ? '${item.kind.label} item'
-                              : item.plainTextPreview,
+                          _filePreview(item),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodyMedium
@@ -1859,7 +1883,8 @@ class FilesScreenState extends State<FilesScreen>
                                   context,
                                   AppTheme.muted,
                                 ),
-                                height: 1.35,
+                                height: 1.5,
+                                fontSize: 15,
                               ),
                         ),
                         const SizedBox(height: 10),

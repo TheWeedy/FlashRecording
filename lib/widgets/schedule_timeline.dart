@@ -1,3 +1,4 @@
+import '../utils/app_localizations.dart';
 import '../utils/record_day.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -58,8 +59,8 @@ class ScheduleTimeline extends StatelessWidget {
           1440,
           math.max(first + step, ((max + step - 1) ~/ step) * step),
         );
-    final row = math.max(44.0, MediaQuery.textScalerOf(context).scale(32));
-    final height = (last - first) / step * row + 24;
+    final row = math.max(50.0, MediaQuery.textScalerOf(context).scale(48));
+    final height = (last - first) / step * row + row;
     final guide = AppTheme.resolve(context, AppTheme.border);
     final muted = AppTheme.resolve(context, AppTheme.muted);
     final layouts = [
@@ -67,10 +68,40 @@ class ScheduleTimeline extends StatelessWidget {
     ];
     return LayoutBuilder(
       builder: (context, box) {
-        final axis = MediaQuery.textScalerOf(context).scale(38) + 8;
+        final scale = MediaQuery.textScalerOf(context);
+        final axis = scale.scale(48) + 8;
+        final track = math.max(120.0, scale.scale(118));
+        final tracks = layouts.fold<int>(0, (sum, l) => sum + l.$2);
+        // Use an agenda rather than a clipped grid on narrow/overlapping weeks.
+        if (box.maxWidth < axis + tracks * track ||
+            layouts.any((l) => l.$1.any((e) => e.$4 < scale.scale(44)))) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, col) in columns.entries.indexed)
+                Padding(
+                  key: ValueKey('agenda-$i'),
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: col.value.isEmpty
+                      ? Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                col.key,
+                                style: theme.textTheme.titleSmall,
+                              ),
+                            ),
+                            Text('—', style: TextStyle(color: muted)),
+                          ],
+                        )
+                      : _daily(context, col.value, col.key),
+                ),
+            ],
+          );
+        }
         final widths = [
           for (final layout in layouts)
-            math.max((box.maxWidth - axis) / columns.length, 84.0 * layout.$2),
+            (box.maxWidth - axis) * layout.$2 / tracks,
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -202,7 +233,7 @@ class ScheduleTimeline extends StatelessWidget {
   Widget _daily(BuildContext context, List<TimeEvent> items, String dateLabel) {
     final text = Theme.of(context).textTheme;
     final muted = AppTheme.resolve(context, AppTheme.muted);
-    final timeStyle = text.labelMedium?.copyWith(
+    final timeStyle = text.labelLarge?.copyWith(
       color: muted,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
@@ -211,7 +242,7 @@ class ScheduleTimeline extends StatelessWidget {
       children: [
         Text(
           '$dateLabel   ·   ${_clock(_start(items.first))} – ${_clock(items.map(_end).reduce(math.max))}',
-          style: text.labelLarge?.copyWith(color: muted),
+          style: text.titleSmall?.copyWith(color: muted, height: 1.45),
         ),
         const SizedBox(height: 12),
         for (final e in items)
@@ -220,7 +251,7 @@ class ScheduleTimeline extends StatelessWidget {
             child: Row(
               children: [
                 SizedBox(
-                  width: MediaQuery.textScalerOf(context).scale(48),
+                  width: MediaQuery.textScalerOf(context).scale(54),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -270,53 +301,121 @@ class ScheduleTimeline extends StatelessWidget {
         : '$title · $time–${_clock(_end(e))} · ${duration(e.totalMinutes)}';
     final base = color(e),
         surface = AppTheme.resolve(context, AppTheme.surface);
-    return Tooltip(
-      message: info,
-      child: Container(
-        alignment: Alignment.topLeft,
-        clipBehavior: Clip.antiAlias,
-        padding: EdgeInsets.symmetric(
-          horizontal: 6,
-          vertical: h == null ? 7 : 2,
+    final size = MediaQuery.sizeOf(context);
+    final detail = [
+      info,
+      if (title != label) label,
+      if (e.note.isNotEmpty) e.note,
+    ].join('\n\n');
+    void open() {
+      Tooltip.dismissAllToolTips();
+      showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          alignment: Alignment.center,
+          insetPadding: const EdgeInsets.all(16),
+          content: SingleChildScrollView(
+            child: SelectableText(
+              detail,
+              style: Theme.of(c).textTheme.bodyLarge?.copyWith(height: 1.55),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text(c.l10n.close),
+            ),
+          ],
         ),
+      );
+    }
+
+    return Semantics(
+      button: true,
+      label: info,
+      child: Tooltip(
+        excludeFromSemantics: true,
+        preferBelow: false,
+        positionDelegate: (geometry) => positionDependentBox(
+          size: geometry.overlaySize,
+          childSize: geometry.tooltipSize,
+          target: geometry.target,
+          verticalOffset: geometry.targetSize.height / 2 + 4,
+          preferBelow: false,
+        ),
+        margin: const EdgeInsets.all(10),
+        constraints: BoxConstraints(maxWidth: math.min(320, size.width * .72)),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         decoration: BoxDecoration(
-          color: Color.alphaBlend(
-            base.withValues(alpha: count ? 0.31 : 0.19),
-            surface,
-          ),
-          borderRadius: BorderRadius.circular(
-            math.min(10, AppTheme.cardRadius(context)),
-          ),
-          border: Border(left: BorderSide(color: base, width: 2)),
+          color: AppTheme.resolve(context, AppTheme.ink),
+          borderRadius: BorderRadius.circular(10),
         ),
-        child: h == null
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  if (title != label || !count)
-                    Text(
-                      [
-                        if (title != label) label,
-                        if (!count) duration(e.totalMinutes),
-                      ].join(' · '),
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
-                ],
-              )
-            : Text(
-                h > 50 ? '$title\n$time' : title,
-                maxLines: h > 50 ? 3 : 1,
+        richMessage: TextSpan(
+          children: [
+            WidgetSpan(
+              child: Text(
+                info,
+                maxLines: size.height < 450 ? 2 : 3,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(
-                  context,
-                ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                style: TextStyle(fontSize: 14, height: 1.4, color: surface),
               ),
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: ValueKey('timeline-${e.id}'),
+            onTap: open,
+            borderRadius: BorderRadius.circular(10),
+            child: Ink(
+              padding: EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: h == null ? 10 : 2,
+              ),
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(
+                  base.withValues(alpha: count ? 0.31 : 0.19),
+                  surface,
+                ),
+                borderRadius: BorderRadius.circular(
+                  math.min(10, AppTheme.cardRadius(context)),
+                ),
+                border: Border(left: BorderSide(color: base, width: 2)),
+              ),
+              child: h == null
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        if (title != label || !count)
+                          Text(
+                            [
+                              if (title != label) label,
+                              if (!count) duration(e.totalMinutes),
+                            ].join(' · '),
+                            style: Theme.of(
+                              context,
+                            ).textTheme.bodyMedium?.copyWith(height: 1.45),
+                          ),
+                      ],
+                    )
+                  : Text(
+                      h > 50 ? '$title\n$time' : title,
+                      maxLines: h > 50 ? 3 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -396,7 +396,8 @@ class PageIntro extends StatelessWidget {
                         style: AppTheme.operationText(
                           theme.bodySmall?.copyWith(
                             color: AppTheme.resolve(context, AppTheme.muted),
-                            height: 1.2,
+                            height: 1.4,
+                            fontSize: 14,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -450,7 +451,10 @@ class AppPanel extends StatelessWidget {
             ? AppTheme.cardShadow
             : null,
       ),
-      child: Padding(padding: padding, child: child),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(padding: padding, child: child),
+      ),
     );
   }
 }
@@ -673,7 +677,8 @@ class AppChip extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  height: 1.35,
                   color: tone,
                   fontWeight: FontWeight.w600,
                 ),
