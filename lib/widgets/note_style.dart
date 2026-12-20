@@ -13,91 +13,100 @@ const noteEmbeds = [
   NoteMathBuilder(block: true),
 ];
 
+QuillEditorConfig noteEditorConfig(BuildContext context) =>
+    const QuillEditorConfig(embedBuilders: noteEmbeds).copyWith(
+      customStyles: noteStyles(context),
+      // GFM code blocks have no line numbers. Quill's default gutter
+      // otherwise overlaps the third line on narrow displays.
+      customLeadingBlockBuilder: (_, config) =>
+          config.attribute.key == Attribute.codeBlock.key
+          ? const SizedBox.shrink()
+          : null,
+    );
+
 DefaultStyles noteStyles(BuildContext context) {
   final base = DefaultStyles.getInstance(context);
   final paragraph = base.paragraph!;
   final colors = Theme.of(context).colorScheme;
   final size = AppPreferencesService.instance.notifier.value.noteFontSize
       .toDouble();
+  // GitHub-style hierarchy, with the reader's font and size as the baseline.
+  final body = paragraph.style.copyWith(
+    fontFamily: AppTheme.fontSerif,
+    fontFamilyFallback: AppTheme.fontFallback,
+    fontSize: size,
+    height: 1.55,
+    fontWeight: FontWeight.w400,
+    color: colors.onSurface,
+  );
+  final dark = colors.brightness == Brightness.dark;
+  final border = dark ? const Color(0xff3d444d) : const Color(0xffd1d9e0);
+  final muted = dark ? const Color(0xffa5adb8) : const Color(0xff59636e);
+  DefaultTextBlockStyle heading(double scale, double before) =>
+      paragraph.copyWith(
+        style: body.copyWith(
+          fontSize: size * scale,
+          height: 1.32,
+          fontWeight: FontWeight.w700,
+        ),
+        verticalSpacing: VerticalSpacing(before, 8),
+      );
   return base.merge(
     DefaultStyles(
-      paragraph: paragraph.copyWith(
-        style: paragraph.style.copyWith(
-          fontFamily: AppTheme.fontSerif,
-          fontFamilyFallback: AppTheme.fontFallback,
-          fontSize: size,
-          height: 1.55,
-          fontWeight: FontWeight.w500,
-          color: Theme.of(context).colorScheme.onSurface,
-        ),
-      ),
+      paragraph: paragraph.copyWith(style: body),
       placeHolder: base.placeHolder?.copyWith(
-        style: base.placeHolder?.style.copyWith(
-          fontFamily: AppTheme.fontSerif,
-          fontFamilyFallback: AppTheme.fontFallback,
-          fontSize: size,
-          height: 1.55,
-          color: AppTheme.resolve(context, AppTheme.faint),
+        style: body.copyWith(color: AppTheme.resolve(context, AppTheme.faint)),
+      ),
+      h1: heading(1.65, 20),
+      h2: heading(1.4, 18),
+      h3: heading(1.2, 16),
+      h4: heading(1.08, 14),
+      h5: heading(1, 12),
+      h6: heading(1, 12),
+      // Quill's legacy named sizes are fixed at 10/18/35, independent of
+      // the reader's preference. Keep imported text close to body size.
+      sizeSmall: TextStyle(fontSize: size),
+      sizeLarge: TextStyle(fontSize: size * 1.08),
+      sizeHuge: TextStyle(fontSize: size * 1.2),
+      lists: base.lists!.copyWith(
+        style: body,
+        verticalSpacing: const VerticalSpacing(6, 6),
+        lineSpacing: const VerticalSpacing(2, 2),
+      ),
+      leading: base.leading!.copyWith(
+        style: body.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
-      h1: base.h1?.copyWith(
-        style: base.h1!.style.copyWith(
-          fontFamily: AppTheme.fontSerif,
-          fontFamilyFallback: AppTheme.fontFallback,
-          fontSize: size * 1.65,
-          fontWeight: FontWeight.w800,
-          height: 1.28,
-          color: colors.onSurface,
-        ),
-        verticalSpacing: const VerticalSpacing(18, 10),
-      ),
-      h2: base.h2?.copyWith(
-        style: base.h2!.style.copyWith(
-          fontFamily: AppTheme.fontSerif,
-          fontFamilyFallback: AppTheme.fontFallback,
-          fontSize: size * 1.38,
-          fontWeight: FontWeight.w700,
-          height: 1.34,
-          color: colors.primary,
-        ),
-        verticalSpacing: const VerticalSpacing(16, 8),
-      ),
-      h3: base.h3?.copyWith(
-        style: base.h3!.style.copyWith(
-          fontSize: size * 1.18,
-          fontWeight: FontWeight.w700,
-          color: colors.onSurface,
-        ),
-      ),
-      quote: base.quote?.copyWith(
-        style: TextStyle(
-          color: colors.onSurfaceVariant,
-          fontSize: size,
-          height: 1.6,
-        ),
+      indent: base.indent!.copyWith(style: body),
+      quote: base.quote!.copyWith(
+        style: body.copyWith(color: muted),
+        verticalSpacing: const VerticalSpacing(8, 8),
+        lineSpacing: const VerticalSpacing(2, 2),
         decoration: BoxDecoration(
-          color: colors.primary.withValues(alpha: .055),
-          border: Border(left: BorderSide(color: colors.primary, width: 3)),
+          border: Border(left: BorderSide(color: border, width: 4)),
         ),
       ),
-      code: base.code?.copyWith(
-        style: base.code!.style.copyWith(
+      code: base.code!.copyWith(
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontFamilyFallback: AppTheme.fontFallback,
           color: colors.onSurface,
-          fontSize: size * .91,
+          fontSize: size * .88,
           height: 1.5,
         ),
         decoration: BoxDecoration(
-          color: colors.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: dark ? const Color(0xff161b22) : const Color(0xfff6f8fa),
+          borderRadius: BorderRadius.circular(8),
         ),
       ),
       inlineCode: InlineCodeStyle(
         style: TextStyle(
           fontFamily: 'monospace',
-          fontSize: size * .93,
-          color: colors.primary,
+          fontSize: size,
+          color: colors.onSurface,
         ),
-        backgroundColor: colors.primary.withValues(alpha: .09),
+        backgroundColor: muted.withValues(alpha: .15),
         radius: const Radius.circular(4),
       ),
       link: TextStyle(

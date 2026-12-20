@@ -28,6 +28,8 @@ class AiService {
   Future<String> complete({
     required String systemPrompt,
     required String userPrompt,
+    String? imageUrl,
+    String? approvedBaseUrl,
   }) async {
     final settings = await _settingsService.load();
     if (!settings.isConfigured) {
@@ -35,6 +37,11 @@ class AiService {
     }
 
     final uri = _completionUri(settings.baseUrl);
+    if (imageUrl != null &&
+        (settings.baseUrl != approvedBaseUrl ||
+            uri.scheme != 'https' ||
+            uri.authority != Uri.parse(settings.baseUrl).authority))
+      throw const AiServiceException('Provider changed.');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
 
@@ -42,6 +49,7 @@ class AiService {
       final request = await client
           .postUrl(uri)
           .timeout(const Duration(seconds: 20));
+      if (imageUrl != null) request.followRedirects = false;
       request.headers.contentType = ContentType.json;
       request.headers.set(
         HttpHeaders.authorizationHeader,
@@ -54,9 +62,20 @@ class AiService {
               : settings.model.trim(),
           'messages': [
             {'role': 'system', 'content': systemPrompt},
-            {'role': 'user', 'content': userPrompt},
+            {
+              'role': 'user',
+              'content': imageUrl == null
+                  ? userPrompt
+                  : [
+                      {'type': 'text', 'text': userPrompt},
+                      {
+                        'type': 'image_url',
+                        'image_url': {'url': imageUrl},
+                      },
+                    ],
+            },
           ],
-          'temperature': 0.4,
+          'temperature': imageUrl == null ? 0.4 : 0.0,
           'stream': false,
         }),
       );

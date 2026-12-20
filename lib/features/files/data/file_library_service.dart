@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'ocr_input_policy.dart';
+import 'ocr_layout.dart';
+import 'ocr_engine.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -431,9 +433,8 @@ class FileLibraryService {
     );
     final directory = await _ensureDirectory('text');
     final markdownFile = File(p.join(directory.path, '$id.md'));
-    final ocrTitle = _titleFromOcr(extracted.suggestedTitle, originalName);
-    final titledMarkdown = _withMarkdownTitle(extracted.markdown, ocrTitle);
-    await markdownFile.writeAsString(titledMarkdown);
+    final ocrTitle = extracted.suggestedTitle;
+    await markdownFile.writeAsString(extracted.markdown);
     final item = FileItem(
       id: id,
       title: ocrTitle,
@@ -582,6 +583,7 @@ class FileLibraryService {
           final extracted = await _extractImageOcrMarkdown(
             pageImageFile,
             '$title - page $pageNumber',
+            screenshot: false,
             languageMode: ImageOcrLanguageMode.chineseEnglish,
           );
           final pageText = extracted.plainText.trim();
@@ -701,6 +703,7 @@ $body
 
   Future<FileItem> refreshImageOcrMarkdown(
     FileItem item, {
+    OcrReview? review,
     ImageOcrLanguageMode languageMode = ImageOcrLanguageMode.chineseEnglish,
   }) async {
     if (!_supportsImageOcr) {
@@ -718,6 +721,8 @@ $body
     final extracted = await _extractImageOcrMarkdown(
       file,
       item.title,
+      review: review,
+      preserveTitle: item.aiTitleGeneratedAt != null,
       languageMode: languageMode,
     );
     final directory = await _ensureDirectory('text');
@@ -728,10 +733,8 @@ $body
     if (!await markdownFile.parent.exists()) {
       await markdownFile.parent.create(recursive: true);
     }
-    final ocrTitle = _titleFromOcr(extracted.suggestedTitle, item.title);
-    await markdownFile.writeAsString(
-      _withMarkdownTitle(extracted.markdown, ocrTitle),
-    );
+    final ocrTitle = extracted.suggestedTitle;
+    await markdownFile.writeAsString(extracted.markdown);
     final db = await LocalDatabase.instance.database;
     await db.update(
       'file_items',
@@ -752,7 +755,12 @@ $body
     File file,
     String title, {
     required ImageOcrLanguageMode languageMode,
+    bool screenshot = true,
+    bool preserveTitle = false,
+    OcrReview? review,
   }) async {
+    final timer = Stopwatch()..start();
+    final engine = screenshot ? await loadOcrEngine() : OcrEngine.fast;
     final capturedAt = DateTime.now().toIso8601String();
     final decoded = await _decodeImageInfo(file);
     final imageWidth = decoded?.width;
@@ -775,7 +783,8 @@ $body
       ],
     };
     final scriptNames = scripts.map((script) => script.name).toList();
-    final lines = <_OcrLine>[];
+    final lines = <OcrLine>[];
+    final latinFixes = <int, String>{};
     final failures = <String>[];
     var blockSerial = 0;
     try {
@@ -797,7 +806,19 @@ $body
             for (final block in recognized.blocks) {
               final currentBlock = blockSerial++;
               for (final line in block.lines) {
-                final cleaned = _cleanOcrLine(line.text);
+                final cleaned = _cleanOcrLine(
+                  spaceOcrElements(
+                    line.text,
+                    line.elements.map(
+                      (element) => (
+                        text: element.text,
+                        left: element.boundingBox.left,
+                        right: element.boundingBox.right,
+                      ),
+                    ),
+                    line.boundingBox.height,
+                  ),
+                );
                 if (cleaned.isEmpty || _isLikelyOcrNoiseLine(cleaned)) {
                   continue;
                 }
@@ -805,19 +826,32 @@ $body
                 final top = tile.top + line.boundingBox.top / tile.scale;
                 final right = line.boundingBox.right / tile.scale;
                 final bottom = tile.top + line.boundingBox.bottom / tile.scale;
-                if (!isPrimaryScript &&
-                    (!_isUsefulSupplementalOcrLine(cleaned) ||
-                        _hasOverlappingOcrLine(
-                          lines,
-                          left: left,
-                          top: top,
-                          right: right,
-                          bottom: bottom,
-                        ))) {
-                  continue;
+                if (!isPrimaryScript) {
+                  final overlap = _overlappingOcrLine(
+                    lines,
+                    left: left,
+                    top: top,
+                    right: right,
+                    bottom: bottom,
+                  );
+                  if (overlap != null) {
+                    if (engine != OcrEngine.fast) {
+                      final primary = lines[overlap];
+                      final corrected = fuseLatin(
+                        primary.text,
+                        cleaned,
+                        ((left + right) / 2 - primary.left) /
+                            math.max(1.0, primary.right - primary.left),
+                      );
+                      if (corrected != primary.text)
+                        latinFixes[overlap] = corrected;
+                    }
+                    continue;
+                  }
+                  if (!_isUsefulSupplementalOcrLine(cleaned)) continue;
                 }
                 lines.add(
-                  _OcrLine(
+                  OcrLine(
                     text: cleaned,
                     left: left,
                     top: top,
@@ -842,7 +876,46 @@ $body
         }
       }
     }
-    final parts = _reconstructOcrParagraphs(lines, imageWidth: imageWidth);
+    List<String> paragraphs(List<OcrLine> source) => _reconstructOcrParagraphs(
+      source,
+      imageWidth: imageWidth,
+      screenshot: screenshot,
+    );
+    final original = review == null ? null : paragraphs(lines);
+    for (final entry in latinFixes.entries) {
+      final line = lines[entry.key];
+      lines[entry.key] = OcrLine(
+        text: entry.value,
+        left: line.left,
+        top: line.top,
+        right: line.right,
+        bottom: line.bottom,
+        blockIndex: line.blockIndex,
+      );
+    }
+    var engines = await refineOcr(file, lines, engine);
+    var parts = paragraphs(lines);
+    timer.stop();
+    if (review != null && original != null) {
+      if (parts.isEmpty)
+        throw const FileLibraryException(
+          'No text was recognized in this image.',
+        );
+      final useEnhanced = await review(
+        original.join('\n\n'),
+        parts.join('\n\n'),
+        engines,
+        timer.elapsedMilliseconds,
+      );
+      if (useEnhanced == null) throw const OcrCancelled();
+      if (!useEnhanced) {
+        parts = original;
+        engines = 'ML Kit';
+      }
+    }
+    final heading = preserveTitle || parts.isEmpty
+        ? title
+        : _titleFromOcr(ocrHeadline(parts, ''), title);
     final body = parts.isEmpty
         ? 'No text was recognized in this image.'
         : parts.join('\n\n');
@@ -851,24 +924,26 @@ $body
         ? ''
         : '\n\n> OCR warnings: ${failures.join(' | ')}';
     return _ExtractedOcr(
-      suggestedTitle: _suggestOcrTitle(parts, fallback: title),
+      suggestedTitle: heading,
       plainText: body,
       markdown:
           '''
 ---
-title: ${_yamlValue(title)}
+title: ${_yamlValue(heading)}
 source_file: ${_yamlValue(file.path)}
 captured_at: $capturedAt
 image_size: ${imageWidth == null || imageHeight == null ? 'unknown' : '${imageWidth}x$imageHeight'}
 ocr_tiles: ${tiles.length}
+ocr_engine: $engines
+ocr_ms: ${timer.elapsedMilliseconds}
 ocr_status: $status
 scripts: [${scriptNames.join(', ')}]
 tags: []
 ---
 
-# $title
+# $heading
 
-$body$failureBlock
+${parts.isEmpty ? body : ocrMarkdownBody(parts, heading)}$failureBlock
 ''',
     );
   }
@@ -1513,9 +1588,9 @@ $body
     const longImageRatioThreshold = 4.0;
     const tileHeight = 2560;
     const tileOverlap = 240;
-    const scale = 1.0;
-    const sourceTileHeight = tileHeight;
-    const sourceTileOverlap = tileOverlap;
+    final scale = ocrImageScale(image.width, image.height);
+    final sourceTileHeight = (tileHeight / scale).floor();
+    final sourceTileOverlap = (tileOverlap / scale).ceil();
     final isLongImage =
         image.height > longImageHeightThreshold ||
         image.height / image.width > longImageRatioThreshold;
@@ -1537,6 +1612,14 @@ $body
         width: image.width,
         height: height,
       );
+      if (scale > 1) {
+        tile = img.copyResize(
+          tile,
+          width: (tile.width * scale).round(),
+          height: (height * scale).round(),
+          interpolation: img.Interpolation.linear,
+        );
+      }
       final tileFile = File(
         p.join(
           directory.path,
@@ -1559,8 +1642,9 @@ $body
       value.replaceAll(RegExp(r'\s+'), ' ').trim();
 
   List<String> _reconstructOcrParagraphs(
-    List<_OcrLine> rawLines, {
+    List<OcrLine> rawLines, {
     required int? imageWidth,
+    required bool screenshot,
   }) {
     final lines = rawLines.toList()
       ..sort((a, b) {
@@ -1570,7 +1654,7 @@ $body
         }
         return a.left.compareTo(b.left);
       });
-    final deduped = <_OcrLine>[];
+    final deduped = <OcrLine>[];
     for (final line in lines) {
       if (deduped.any(
         (existing) =>
@@ -1595,20 +1679,39 @@ $body
       return const [];
     }
 
+    final rows = orderedOcrRows(deduped, screenshot: screenshot);
     final heights =
-        deduped.map((line) => math.max(1.0, line.bottom - line.top)).toList()
+        rows.map((line) => math.max(1.0, line.bottom - line.top)).toList()
           ..sort();
     final medianHeight = heights[heights.length ~/ 2];
     final paragraphs = <String>[];
-    var current = deduped.first.text;
-    var previous = deduped.first;
-    for (final line in deduped.skip(1)) {
-      if (_shouldStartOcrParagraph(
-        previous,
-        line,
-        medianHeight: medianHeight,
-        imageWidth: imageWidth,
-      )) {
+    var current = rows.first.text;
+    var previous = rows.first;
+    for (final line in rows.skip(1)) {
+      final header =
+          screenshot &&
+          (ocrSourceRow(previous.text) || ocrSourceRow(line.text));
+      final lead =
+          screenshot &&
+          !ocrSourceRow(previous.text) &&
+          (paragraphs.isEmpty ||
+              (paragraphs.length == 1 && ocrSourceRow(paragraphs.first))) &&
+          current == previous.text &&
+          previous.text.runes.length >= 5 &&
+          previous.text.runes.length <= 42 &&
+          !_startsStructuredLine(previous.text) &&
+          (previous.height > line.height * 1.1 ||
+              (imageWidth != null &&
+                  previous.right - previous.left < imageWidth * .81 &&
+                  line.right - line.left > imageWidth * .82));
+      if (header ||
+          lead ||
+          _shouldStartOcrParagraph(
+            previous,
+            line,
+            medianHeight: medianHeight,
+            imageWidth: imageWidth,
+          )) {
         paragraphs.add(current.trim());
         current = line.text;
       } else {
@@ -1617,18 +1720,22 @@ $body
       previous = line;
     }
     paragraphs.add(current.trim());
-    return paragraphs.where((part) => part.isNotEmpty).toList();
+    return paragraphs
+        .where((part) => part.isNotEmpty)
+        .map(formatOcrParagraph)
+        .toList();
   }
 
   bool _shouldStartOcrParagraph(
-    _OcrLine previous,
-    _OcrLine current, {
+    OcrLine previous,
+    OcrLine current, {
     required double medianHeight,
     required int? imageWidth,
   }) {
     final verticalGap = current.top - previous.bottom;
     final previousEnds = _endsSentence(previous.text);
-    if (verticalGap > medianHeight * 4.0 + 24) {
+    if (verticalGap < -medianHeight * .5 ||
+        verticalGap > medianHeight * 2.0 + 12) {
       return true;
     }
     if (_startsStructuredLine(current.text)) {
@@ -1658,7 +1765,7 @@ $body
   bool _startsStructuredLine(String value) {
     final trimmed = value.trim();
     return RegExp(
-      r'^([\-•●▪▫*]|\d+[\.、)]|[一二三四五六七八九十]+[、.])',
+      r'^([\-•●▪▫*]|\d+[.．、)](?!\d)|[一二三四五六七八九十]+[、.])',
     ).hasMatch(trimmed);
   }
 
@@ -1726,6 +1833,13 @@ $body
     final latinCount = RegExp(r'[A-Za-z]').allMatches(compact).length;
     final digitCount = RegExp(r'\d').allMatches(compact).length;
     final validCount = latinCount + digitCount;
+    // Recover standalone model identifiers and measurements missed by
+    // the primary recognizer, still subject to spatial overlap checks.
+    if (RegExp(
+      r'^(?:[A-Za-z]{1,6}[-_]?\d{3,}[A-Za-z]{0,3}|\d+(?:[.]\d+)?(?:[kMG]?Hz|[mk]?W|m?V|m?A))$',
+      caseSensitive: false,
+    ).hasMatch(compact))
+      return true;
     if (validCount < 4) {
       return false;
     }
@@ -1736,8 +1850,8 @@ $body
     return latinCount / validCount >= 0.55 && punctuationCount / length < 0.28;
   }
 
-  bool _hasOverlappingOcrLine(
-    List<_OcrLine> lines, {
+  int? _overlappingOcrLine(
+    List<OcrLine> lines, {
     required double left,
     required double top,
     required double right,
@@ -1745,7 +1859,8 @@ $body
   }) {
     final width = math.max(1.0, right - left);
     final height = math.max(1.0, bottom - top);
-    for (final line in lines) {
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
       final overlapLeft = math.max(left, line.left);
       final overlapRight = math.min(right, line.right);
       final overlapTop = math.max(top, line.top);
@@ -1760,10 +1875,10 @@ $body
       final horizontalRatio = overlapWidth / math.min(width, lineWidth);
       final verticalRatio = overlapHeight / math.min(height, lineHeight);
       if (horizontalRatio > 0.45 && verticalRatio > 0.55) {
-        return true;
+        return i;
       }
     }
-    return false;
+    return null;
   }
 
   bool _isLikelyOcrNoiseLine(String line) {
@@ -2007,18 +2122,6 @@ ${jsonEncode(payload)}
         : cleaned;
   }
 
-  String _suggestOcrTitle(List<String> parts, {required String fallback}) {
-    for (final part in parts.take(3)) {
-      for (final line in part.split('\n')) {
-        final candidate = _cleanOcrTitle(line);
-        if (candidate.isNotEmpty) {
-          return candidate;
-        }
-      }
-    }
-    return fallback;
-  }
-
   String _titleFromOcr(String candidate, String fallback) {
     final cleaned = _cleanOcrTitle(candidate);
     return cleaned.isEmpty ? fallback : cleaned;
@@ -2027,7 +2130,7 @@ ${jsonEncode(payload)}
   String _cleanOcrTitle(String value) {
     final cleaned = value
         .replaceAll(RegExp(r'\s+'), ' ')
-        .replaceAll(RegExp(r'^[\-•●▪▫*#\d\.、)（(]+'), '')
+        .replaceAll(RegExp(r'^[\-•●▪▫*#]+'), '')
         .trim();
     if (cleaned.length < 2) {
       return '';
@@ -2038,17 +2141,6 @@ ${jsonEncode(payload)}
     return cleaned.runes.length > 42
         ? String.fromCharCodes(cleaned.runes.take(42)).trim()
         : cleaned;
-  }
-
-  String _withMarkdownTitle(String markdown, String title) {
-    final updatedFrontMatter = markdown.replaceFirst(
-      RegExp(r'^title: .+$', multiLine: true),
-      'title: ${_yamlValue(title)}',
-    );
-    return updatedFrontMatter.replaceFirst(
-      RegExp(r'^# .+$', multiLine: true),
-      '# $title',
-    );
   }
 
   String _safeFilename(String value) {
@@ -2129,24 +2221,6 @@ class _OcrTile {
   final int top;
   final int height;
   final double scale;
-}
-
-class _OcrLine {
-  const _OcrLine({
-    required this.text,
-    required this.left,
-    required this.top,
-    required this.right,
-    required this.bottom,
-    required this.blockIndex,
-  });
-
-  final String text;
-  final double left;
-  final double top;
-  final double right;
-  final double bottom;
-  final int blockIndex;
 }
 
 class _SharedWebpageText {

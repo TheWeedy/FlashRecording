@@ -21,7 +21,12 @@ class HabitPopup : Activity() {
         private val stamp=DateTimeFormatterBuilder().appendInstant(3).toFormatter()
     }
     private data class Record(val uid:String,val habit:JSONObject,val log:JSONObject) {
-        val goal=habit.optInt("goal",1).coerceAtLeast(1)
+        private val legacy=habit.optInt("legacyGoal")
+        val goal=log.optInt("target",if(!log.has("unit") && legacy>0 && log.optInt("count")>=legacy)
+            legacy else habit.optInt("goal",1)).coerceAtLeast(1)
+        val amount=habit.optInt("amount",1).coerceIn(1,goal)
+        val unit=habit.optString("unit")
+        val next get()=minOf(goal,count+amount)
         val count=log.optInt("count")
     }
     private var journal:AlertDialog?=null
@@ -50,10 +55,9 @@ class HabitPopup : Activity() {
             arrayOf(day,id.toString())).use {
             check(it.moveToFirst())
             val h=JSONObject(it.getString(1))
-            val week=h.getJSONArray("week")
-            check(h.getBoolean("habit") && day>=h.getString("start") &&
+            check(h.getBoolean("habit") && !h.optBoolean("archived") && day>=h.getString("start") &&
                 (h.optString("end").isEmpty() || day<=h.getString("end")) &&
-                (0 until week.length()).any{ i->week.getInt(i)==LocalDate.parse(day).dayOfWeek.value })
+                PlannerAlarm.scheduledDay(h,LocalDate.parse(day)))
             Record(it.getString(0),h,JSONObject(it.getString(2)?:"{}"))
         }
     }
@@ -112,12 +116,12 @@ class HabitPopup : Activity() {
                 center.addView(label(rec.habit.getString("title"),15).apply{
                     maxLines=2;ellipsize=TextUtils.TruncateAt.END;setPadding(0,dp(8),0,0)
                 },dp(145),-2)
-                if(rec.goal>1)center.addView(label("${rec.count} / ${rec.goal}",12,"#A9BFFF"))
+                if(rec.goal>1)center.addView(label("${rec.count} / ${rec.goal} ${rec.unit}",12,"#A9BFFF"))
                 dial.addView(center,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER).apply{topMargin=dp(8)})
                 card.addView(dial,-1,dp(175))
                 val buttons=LinearLayout(this)
                 val later=label("稍后提醒",16,"#CACACA").apply{background=bg("#303030",10)}
-                val done=label(if(rec.count>=rec.goal)"已完成" else if(rec.goal>1)"打卡 +1" else "完成",16,"#7292FF").apply{background=bg("#282F40",10)}
+                val done=label(if(rec.count>=rec.goal)"已完成" else if(rec.goal>1)"打卡 +${rec.next-rec.count} ${rec.unit}" else "完成",16,"#7292FF").apply{background=bg("#282F40",10)}
                 buttons.addView(later,LinearLayout.LayoutParams(0,dp(48),1f).apply{marginEnd=dp(10)})
                 buttons.addView(done,LinearLayout.LayoutParams(0,dp(48),1f))
                 card.addView(buttons,-1,-2)
@@ -133,9 +137,9 @@ class HabitPopup : Activity() {
                         runOnUiThread{
                             if(generation!=token || isFinishing)return@runOnUiThread
                             if(result.isSuccess){
-                                val count=rec.count+1
+                                val count=rec.next
                                 done.text=if(count>=rec.goal)"✓ 已完成" else "✓ 已打卡"
-                                if(rec.goal>1)(center.getChildAt(2) as TextView).text="$count / ${rec.goal}"
+                                if(rec.goal>1)(center.getChildAt(2) as TextView).text="$count / ${rec.goal} ${rec.unit}"
                                 android.animation.ValueAnimator.ofFloat(progress,count.toFloat()/rec.goal).apply{
                                     duration=360
                                     addUpdateListener{
@@ -158,7 +162,7 @@ class HabitPopup : Activity() {
                 }
                 done.setOnClickListener{
                     if(rec.count>=rec.goal)finish()
-                    else if(rec.count+1==rec.goal && rec.habit.optBoolean("askLog"))ask(rec,::save)
+                    else if(rec.next==rec.goal && rec.habit.optBoolean("askLog"))ask(rec,::save)
                     else save(null,null)
                 }
             }
@@ -183,8 +187,9 @@ class HabitPopup : Activity() {
             db.beginTransaction()
             try{
                 val current=read(db,id,day)
-                check(current.uid==old.uid && current.count==old.count && current.goal==old.goal && current.count<current.goal)
-                val log=current.log.put("count",current.count+1)
+                check(current.uid==old.uid && current.count==old.count && current.goal==old.goal && current.amount==old.amount && current.unit==old.unit && current.count<current.goal)
+                val log=current.log.put("count",current.next).put("unit",current.unit)
+                if(current.next==current.goal)log.put("target",current.goal)
                 if(note!=null)log.put("note",note) else if(!log.has("note"))log.put("note","")
                 if(mood!=null){if(mood<0)log.remove("mood") else log.put("mood",mood)}
                 val key="${current.uid}:$day"
@@ -195,6 +200,6 @@ class HabitPopup : Activity() {
             }finally{db.endTransaction()}
         }
         getSharedPreferences("popup_changes",MODE_PRIVATE).edit().putBoolean("changed",true).apply()
-        if(old.count+1==old.goal)runCatching{PlannerAlarm.completed(this,id,day)}
+        if(old.next==old.goal)runCatching{PlannerAlarm.completed(this,id,day)}
     }
 }

@@ -339,6 +339,7 @@ class CloudSyncService {
     if (affected.isNotEmpty) {
       plannerRevision.value++;
       await MatrixWidgetBridge.refresh();
+      if (Platform.isMacOS) await PlanReminders.refreshMac();
       if (Platform.isAndroid) {
         final db = await LocalDatabase.instance.database,
             entries = {for (final e in await PlanStore.load()) e.id: e};

@@ -13,7 +13,12 @@ final _markers = RegExp(
 );
 
 bool looksLikeMarkdown(String value) =>
-    _markers.hasMatch(value) || MathSyntax().pattern.hasMatch(value);
+    RegExp(
+      r'^\s*(?:\d{1,9}\\[.)]\s|\\>|[|｜][ \t:：|｜—–－-]+[|｜])',
+      multiLine: true,
+    ).hasMatch(value) ||
+    _markers.hasMatch(value) ||
+    MathSyntax().pattern.hasMatch(value);
 
 Delta replyDelta(String raw) {
   final text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trimRight();

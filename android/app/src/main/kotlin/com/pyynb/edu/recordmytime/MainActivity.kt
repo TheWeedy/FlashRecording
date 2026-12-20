@@ -40,6 +40,7 @@ class MainActivity : FlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        PaddleLines.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         takeWidgetIntent(intent)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "recordmytime/notePhotos")
             .setMethodCallHandler { call, reply ->

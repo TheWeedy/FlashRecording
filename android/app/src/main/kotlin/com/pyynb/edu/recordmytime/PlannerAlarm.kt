@@ -40,6 +40,15 @@ class PlannerAlarm: BroadcastReceiver() {
             val rule=JSONObject(raw)
             if(rule.optBoolean("habit")) update(c,id,rule.put("skip",day).toString())
         }
+        fun scheduledDay(rule:JSONObject, day:LocalDate):Boolean {
+            val interval=rule.optInt("intervalDays").coerceIn(0,365)
+            if(interval>=2) {
+                val elapsed=day.toEpochDay()-LocalDate.parse(rule.getString("start")).toEpochDay()
+                return elapsed>=0 && elapsed%interval==0L
+            }
+            val days=rule.getJSONArray("week")
+            return (0 until days.length()).any{days.getInt(it)==day.dayOfWeek.value}
+        }
         private fun schedule(c:Context,id:Int,r:JSONObject):Boolean {
             val now=ZonedDateTime.now()
             val time=LocalTime.ofSecondOfDay(r.getInt("reminder")*60L)
@@ -48,12 +57,12 @@ class PlannerAlarm: BroadcastReceiver() {
             val boundary=if(habit) r.optInt("boundaryHour",0) else 0
             val today=if(now.hour<boundary) now.toLocalDate().minusDays(1) else now.toLocalDate()
             val first=if(habit && start<today)today else start
-            for(i in 0..(if(habit) 7 else 0)){
+            val horizon=if(habit) r.optInt("intervalDays").coerceIn(7,365) else 0
+            for(i in 0..horizon){
                 val day=first.plusDays(i.toLong())
                 if(habit){
                     if(r.optString("end").isNotEmpty() && day>LocalDate.parse(r.getString("end")))return true
-                    val days=r.getJSONArray("week")
-                    if((0 until days.length()).none{days.getInt(it)==day.dayOfWeek.value})continue
+                    if(!scheduledDay(r,day))continue
                     if(day.toString()==r.optString("skip"))continue
                 }
                 val deliveryDay=if(time.hour<boundary)day.plusDays(1) else day

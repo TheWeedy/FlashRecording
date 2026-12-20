@@ -110,6 +110,10 @@ class AppTheme {
     final faint = tone(AppTheme.faint);
     final onPrimary = dark ? const Color(0xff102322) : Colors.white;
 
+    // Keep the original default; give the upper percentage steps a visible spread.
+    final radius = cardRadiusPercent <= 60
+        ? 22 * cardRadiusPercent / 100
+        : 13.2 + (cardRadiusPercent - 60) * .55;
     final scheme = ColorScheme.fromSeed(
       seedColor: primary,
       brightness: dark ? Brightness.dark : Brightness.light,
@@ -158,7 +162,7 @@ class AppTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22 * cardRadiusPercent / 100),
+          borderRadius: BorderRadius.circular(radius),
           side: BorderSide(color: border),
         ),
       ),

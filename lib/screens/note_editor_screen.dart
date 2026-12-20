@@ -472,7 +472,11 @@ $content
                       TextButton.icon(
                         icon: const Icon(Icons.find_replace),
                         label: Text(
-                          context.l10n.ui('替换全部正文', 'Replace entire body'),
+                          context.l10n.ui(
+                            '替换全部正文',
+                            'Replace entire body',
+                            '本文全体を置き換える',
+                          ),
                         ),
                         onPressed: () async {
                           if (!await _confirmReplace() ||
@@ -508,12 +512,18 @@ $content
     final picked = await showDialog<Map<String, Object?>>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: Text(context.l10n.ui('版本历史', 'Version history')),
+        title: Text(context.l10n.ui('版本历史', 'Version history', '変更履歴')),
         children: [
           if (rows.isEmpty)
             Padding(
               padding: const EdgeInsets.all(16),
-              child: Text(context.l10n.ui('尚无已保存版本', 'No saved versions yet')),
+              child: Text(
+                context.l10n.ui(
+                  '尚无已保存版本',
+                  'No saved versions yet',
+                  '保存された履歴はありません',
+                ),
+              ),
             ),
           for (final row in rows)
             SimpleDialogOption(
@@ -548,7 +558,13 @@ $content
     if (_isSaving) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(context.l10n.ui('正在保存，请稍后重试', 'Saving, please retry')),
+          content: Text(
+            context.l10n.ui(
+              '正在保存，请稍后重试',
+              'Saving, please retry',
+              '保存中です。後でもう一度お試しください',
+            ),
+          ),
         ),
       );
       return;
@@ -582,7 +598,13 @@ $content
       await showDialog<bool>(
         context: context,
         builder: (ctx) => MiuixPrompt(
-          title: Text(context.l10n.ui('替换当前内容？', 'Replace current content?')),
+          title: Text(
+            context.l10n.ui(
+              '替换当前内容？',
+              'Replace current content?',
+              '現在の内容を置き換えますか？',
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -590,7 +612,7 @@ $content
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text(context.l10n.ui('替换', 'Replace')),
+              child: Text(context.l10n.ui('替换', 'Replace', '置き換える')),
             ),
           ],
         ),
@@ -730,7 +752,11 @@ $content
       );
       if (saved != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.ui('已导出笔记', 'Note exported'))),
+          SnackBar(
+            content: Text(
+              context.l10n.ui('已导出笔记', 'Note exported', 'ノートを書き出しました'),
+            ),
+          ),
         );
       }
     } catch (e) {
@@ -744,9 +770,37 @@ $content
     }
   }
 
+  bool _showOutline = true;
+
+  bool _supportsOutline(BuildContext context, BoxConstraints box) =>
+      MediaQuery.orientationOf(context) == Orientation.landscape &&
+      box.maxWidth >= 520;
+
+  Widget _toolbarRow() => LayoutBuilder(
+    builder: (context, box) => Row(
+      children: [
+        if (_supportsOutline(context, box))
+          IconButton(
+            tooltip: _showOutline
+                ? context.l10n.ui('收起标题目录', 'Hide outline', '目次を閉じる')
+                : context.l10n.ui('展开标题目录', 'Show outline', '目次を開く'),
+            icon: Icon(_showOutline ? Icons.menu_open : Icons.toc),
+            onPressed: () => setState(() => _showOutline = !_showOutline),
+          ),
+        Expanded(child: _buildEditorToolbar(context)),
+        IconButton(
+          onPressed: _versions,
+          icon: const Icon(Icons.history),
+          tooltip: context.l10n.ui("版本历史", "Version history"),
+        ),
+      ],
+    ),
+  );
+
   Widget _outline() => StreamBuilder<DocChange>(
     stream: _quillController.document.changes,
     builder: (context, _) {
+      final itemStyle = noteStyles(context).paragraph!.style;
       final headings = noteLines(
         _quillController.document.toDelta(),
       ).where((line) => line.attrs['header'] is int).toList();
@@ -755,14 +809,16 @@ $content
         children: [
           ListTile(
             title: Text(
-              context.l10n.ui('标题目录', 'Outline'),
+              context.l10n.ui('标题目录', 'Outline', '目次'),
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
           if (headings.isEmpty)
             Padding(
               padding: const EdgeInsets.all(12),
-              child: Text(context.l10n.ui('暂无章节标题', 'No headings yet')),
+              child: Text(
+                context.l10n.ui('暂无章节标题', 'No headings yet', '見出しはまだありません'),
+              ),
             ),
           for (final h in headings)
             ListTile(
@@ -772,6 +828,7 @@ $content
               ),
               title: Text(
                 lineText(h.body),
+                style: itemStyle,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -983,12 +1040,12 @@ $content
           ),
           const VerticalDivider(indent: 10, endIndent: 10, width: 10),
           IconButton(
-            tooltip: context.l10n.ui('插入图片', 'Add photos'),
+            tooltip: context.l10n.ui('插入图片', 'Add photos', '画像を追加'),
             onPressed: () => _attach('image'),
             icon: const Icon(Icons.add_photo_alternate_outlined),
           ),
           IconButton(
-            tooltip: context.l10n.ui('插入语音文件', 'Add audio'),
+            tooltip: context.l10n.ui('插入语音文件', 'Add audio', '音声ファイルを追加'),
             onPressed: () => _attach('audio'),
             icon: const Icon(Icons.audio_file_outlined),
           ),
@@ -1001,9 +1058,10 @@ $content
     maxLines: 1,
     textInputAction: TextInputAction.next,
     onSubmitted: (_) => _editorFocusNode.requestFocus(),
-    style: Theme.of(
-      context,
-    ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+      fontWeight: FontWeight.w700,
+      color: Theme.of(context).colorScheme.onSurface,
+    ),
     decoration: InputDecoration(
       hintText: context.l10n.title,
       isDense: true,
@@ -1092,13 +1150,19 @@ $content
             ),
             PopupMenuButton<double>(
               enabled: !_exporting,
-              tooltip: context.l10n.ui('导出笔记', 'Export note'),
+              tooltip: context.l10n.ui('导出笔记', 'Export note', 'ノートを書き出す'),
               icon: const Icon(Icons.ios_share),
               onSelected: _export,
               itemBuilder: (_) => [
                 PopupMenuItem(
                   value: 0,
-                  child: Text(context.l10n.ui('导出 PNG 长图', 'Export long PNG')),
+                  child: Text(
+                    context.l10n.ui(
+                      '导出 PNG 长图',
+                      'Export long PNG',
+                      '縦長のPNG画像で書き出す',
+                    ),
+                  ),
                 ),
                 for (final percent in [75, 100, 125, 150])
                   PopupMenuItem(
@@ -1119,16 +1183,7 @@ $content
           child: Column(
             children: [
               _attachmentRow(),
-              Row(
-                children: [
-                  Expanded(child: _buildEditorToolbar(context)),
-                  IconButton(
-                    onPressed: _versions,
-                    icon: const Icon(Icons.history),
-                    tooltip: context.l10n.ui("版本历史", "Version history"),
-                  ),
-                ],
-              ),
+              _toolbarRow(),
               const SizedBox(height: 8),
               Expanded(
                 child: LayoutBuilder(
@@ -1137,11 +1192,11 @@ $content
                       controller: _quillController,
                       focusNode: _editorFocusNode,
                       scrollController: _editorScrollController,
-                      config: QuillEditorConfig(
-                        embedBuilders: noteEmbeds,
+                      config: noteEditorConfig(context).copyWith(
                         placeholder: context.l10n.ui(
                           '开始整理这个想法...',
                           'Start shaping the thought...',
+                          'アイデアを整理しましょう…',
                         ),
                         contextMenuBuilder: _buildEditorContextMenu,
                         padding: EdgeInsets.fromLTRB(
@@ -1150,7 +1205,6 @@ $content
                           18,
                           box.maxHeight * 2 + _extraSpace,
                         ),
-                        customStyles: noteStyles(context),
                       ),
                     );
                     final editor = Stack(
@@ -1179,18 +1233,15 @@ $content
                         ),
                       ],
                     );
-                    if (MediaQuery.orientationOf(context) !=
-                            Orientation.landscape ||
-                        box.maxWidth < 520) {
-                      return editor;
-                    }
                     return Row(
                       children: [
-                        SizedBox(
-                          width: box.maxWidth < 760 ? 150 : 205,
-                          child: _outline(),
-                        ),
-                        const VerticalDivider(width: 1),
+                        if (_supportsOutline(context, box) && _showOutline) ...[
+                          SizedBox(
+                            width: box.maxWidth < 760 ? 150 : 205,
+                            child: _outline(),
+                          ),
+                          const VerticalDivider(width: 1),
+                        ],
                         Expanded(child: editor),
                       ],
                     );

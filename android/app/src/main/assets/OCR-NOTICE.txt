@@ -1,0 +1,5 @@
+PP-OCRv5 mobile recognizer, PaddleOCR contributors, Apache-2.0.
+ONNX conversion distributed by RapidAI/RapidOCR (Apache-2.0).
+https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx
+SHA256 5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5
+Unmodified model. See PaddleOCR-LICENSE.txt.

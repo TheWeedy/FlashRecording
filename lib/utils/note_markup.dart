@@ -3,6 +3,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'diary_typography.dart';
 
 part 'ai_note_format.dart';
+part 'note_blocks.dart';
 
 typedef NoteLine = ({Delta body, Map<String, dynamic> attrs, int offset});
 Iterable<NoteLine> noteLines(Delta doc) sync* {
@@ -106,7 +107,18 @@ Delta formattedNote(Delta original, {bool typography = true}) {
   final input = noteLines(original).toList();
   final lines = typography ? _prepareAnswer(input) : input;
   for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
+    var line = lines[i];
+    if (fence == null) {
+      final table = _readTable(lines, i);
+      if (table != null) {
+        out
+          ..insert({noteTableKey: table.source})
+          ..insert('\n');
+        i = table.end - 1;
+        continue;
+      }
+      if (!_plain(line)) line = _repairPrefix(line);
+    }
     if (!_plain(line)) {
       for (final op in line.body.toList()) {
         // A restored formula may sit between existing bold runs or embeds.
@@ -185,28 +197,6 @@ Delta formattedNote(Delta original, {bool typography = true}) {
         }
       }
     }
-    if (text.contains('|') &&
-        i + 1 < lines.length &&
-        _plain(lines[i + 1]) &&
-        RegExp(r'^[ |:\t-]+$').hasMatch(lineText(lines[i + 1].body))) {
-      var end = i + 2;
-      while (end < lines.length &&
-          _plain(lines[end]) &&
-          lineText(lines[end].body).contains('|')) {
-        end++;
-      }
-      final source = lines
-          .getRange(i, end)
-          .map((l) => lineText(l.body))
-          .join('\n');
-      if (parseNoteTable(source) != null) {
-        out
-          ..insert({noteTableKey: source})
-          ..insert('\n');
-        i = end - 1;
-        continue;
-      }
-    }
     if (escapedPaste) {
       text = text
           .replaceFirst(RegExp(r'\\$'), '')
@@ -214,6 +204,7 @@ Delta formattedNote(Delta original, {bool typography = true}) {
           .replaceAll(r'\*\*', '**');
     }
     text = text.replaceAll(RegExp(r'&#(?:x20|32);', caseSensitive: false), ' ');
+    text = _blockPrefix(text);
     if (typography) text = _canonicalMarkdown(text);
     final marker = markerPattern.firstMatch(text);
     final block = <String, dynamic>{};
@@ -222,8 +213,10 @@ Delta formattedNote(Delta original, {bool typography = true}) {
       text = marker[3]!;
       if (token.startsWith('#')) {
         block['header'] = token.length;
+        text = _cleanOrdinal(text.trimLeft());
       } else if (token == '>') {
         block['blockquote'] = true;
+        text = _cleanOrdinal(text);
       } else {
         final depth = marker[1]!.length ~/ 2;
         if (depth > 0) block['indent'] = depth.clamp(1, 8);

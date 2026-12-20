@@ -24,3 +24,5 @@
 # unused OCR model packages that are not bundled.
 -dontwarn com.google.mlkit.vision.text.devanagari.**
 -dontwarn com.google.mlkit.vision.text.korean.**
+
+-keep class ai.onnxruntime.** { *; }

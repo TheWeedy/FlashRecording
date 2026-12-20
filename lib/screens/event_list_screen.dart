@@ -555,6 +555,7 @@ class _EventListScreenState extends State<EventListScreen>
                     ? context.l10n.ui(
                         '选择要从本地记录中删除的条目。',
                         'Choose the records you want to remove from your local ledger.',
+                        'ローカルの記録から削除する項目を選択してください。',
                       )
                     : _entriesHeaderMeta(),
                 showContext: false,
@@ -621,6 +622,7 @@ class _EventListScreenState extends State<EventListScreen>
                                       ? context.l10n.ui(
                                           '选择要从本地记录中删除的条目。',
                                           'Choose the records you want to remove from your local ledger.',
+                                          'ローカルの記録から削除する項目を選択してください。',
                                         )
                                       : _entriesHeaderMeta(),
                                   showContext: false,
@@ -815,6 +817,7 @@ class _AddEntrySheet extends StatelessWidget {
                     context.l10n.ui(
                       '小时和分钟保持 0 时，将记录为一次计数。',
                       'Leave hours and minutes at 0 to record this as one count.',
+                      '時間と分が両方とも0の場合は、1回として記録します。',
                     ),
                     style: theme.bodySmall?.copyWith(
                       color: AppTheme.resolve(context, AppTheme.muted),
@@ -868,7 +871,8 @@ class _EntryDetailDialog extends StatelessWidget {
     final media = MediaQuery.sizeOf(context);
 
     return Dialog(
-      insetPadding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
+      alignment: Alignment.center,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       backgroundColor: Colors.transparent,
       child: ConstrainedBox(
         constraints: BoxConstraints(

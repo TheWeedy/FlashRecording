@@ -105,6 +105,9 @@ class _Ring extends CustomPainter {
       c.drawLine(Offset(0, d * 52.0), Offset(0, d * 120.0), guide);
       c.drawLine(Offset(d * 52.0, 0), Offset(d * 120.0, 0), guide);
     }
+    final hatch = Paint()
+      ..color = ink.withValues(alpha: .14)
+      ..strokeWidth = .75;
     var start = 0.0;
     for (var i = 0; i < w.length; i++) {
       final span = w[i] * tau / 100, sweep = math.min(span, t * tau - start);
@@ -131,14 +134,13 @@ class _Ring extends CustomPainter {
               ..close());
       c.drawPath(
         path,
-        Paint()
-          ..color = colors[i].withValues(alpha: i == selected ? 0.37 : .16),
+        Paint()..color = colors[i].withValues(alpha: i == selected ? 1 : .84),
       );
       c.save();
       c.clipPath(path);
       c.rotate((i % 4) * .35);
       for (var x = -220.0; x < 220; x += i == selected ? 5 : 8) {
-        c.drawLine(Offset(x, -110), Offset(x + 100, 110), guide);
+        c.drawLine(Offset(x, -110), Offset(x + 100, 110), hatch);
       }
       c.restore();
       c.drawPath(path, pen);

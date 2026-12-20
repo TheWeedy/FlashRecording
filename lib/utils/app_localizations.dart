@@ -27,6 +27,37 @@ class AppLocalizations {
     return en;
   }
 
+  Locale get locale => Locale(
+    isChinese
+        ? 'zh'
+        : isJapanese
+        ? 'ja'
+        : 'en',
+  );
+  String get navPlan => ui('计划', 'Planner', 'プラン');
+  String get planMatrix => ui('四象限', 'Priority matrix', '優先度マトリクス');
+  String planQuadrant(int index, {bool compact = false}) => [
+    ui('重要且紧急', compact ? 'Do now' : 'Important & urgent', '重要・緊急'),
+    ui('重要不紧急', compact ? 'Schedule' : 'Important, not urgent', '重要・非緊急'),
+    ui('不重要但紧急', compact ? 'Delegate' : 'Urgent, not important', '非重要・緊急'),
+    ui('不重要不紧急', compact ? 'Later' : 'Neither urgent nor important', '非重要・非緊急'),
+  ][index];
+  String planPeriod(int index) => [
+    ui('已过期', 'Overdue', '期限切れ'),
+    ui('最近 7 天', 'Next 7 days', '直近7日間'),
+    ui('更远', 'Later', 'それ以降'),
+    ui('无日期', 'No date', '日付なし'),
+    ui('已完成', 'Completed', '完了'),
+  ][index];
+  String planWeekday(int day) => ui(
+    '一二三四五六日'[day - 1],
+    const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day - 1],
+    '月火水木金土日'[day - 1],
+  );
+  String get planOther => ui('其他', 'Other', 'その他');
+  String planStreak(int days) =>
+      ui('连续 $days 天', '$days-day streak', '${days}日連続');
+
   String get appName => 'Record My Time';
   String get ok => ui('好的', 'OK', 'OK');
   String get cancel => ui('取消', 'Cancel', 'キャンセル');

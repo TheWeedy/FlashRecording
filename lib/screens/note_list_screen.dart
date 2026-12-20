@@ -236,14 +236,23 @@ class NoteListScreenState extends State<NoteListScreen>
         .reduce((a, b) => a.isAfter(b) ? a : b);
     final gap = DateTime.now().difference(latest);
     final label = gap.inDays > 0
-        ? context.l10n.ui('${gap.inDays} 天', '${gap.inDays}d')
+        ? context.l10n.ui('${gap.inDays} 天', '${gap.inDays}d', '${gap.inDays}日')
         : gap.inHours > 0
-        ? context.l10n.ui('${gap.inHours} 小时', '${gap.inHours}h')
+        ? context.l10n.ui(
+            '${gap.inHours} 小时',
+            '${gap.inHours}h',
+            '${gap.inHours}時間',
+          )
         : context.l10n.ui(
             '${gap.inMinutes.clamp(0, 59)} 分钟',
             '${gap.inMinutes.clamp(0, 59)}m',
+            '${gap.inMinutes.clamp(0, 59)}分',
           );
-    return context.l10n.ui('距上次编辑 $label', 'Last edit: $label ago');
+    return context.l10n.ui(
+      '距上次编辑 $label',
+      'Last edit: $label ago',
+      '最終編集から$label',
+    );
   }
 
   Future<void> _showArchivedNotes() async {
@@ -386,7 +395,13 @@ class NoteListScreenState extends State<NoteListScreen>
           return Column(
             children: [
               if (notes.isEmpty)
-                Text(context.l10n.ui('这段时间没有日记', 'No entries in this period')),
+                Text(
+                  context.l10n.ui(
+                    '这段时间没有日记',
+                    'No entries in this period',
+                    'この期間の日記はありません',
+                  ),
+                ),
               Wrap(
                 alignment: WrapAlignment.center,
                 children: [
@@ -399,8 +414,8 @@ class NoteListScreenState extends State<NoteListScreen>
                           }),
                     child: Text(
                       _all && _day == null
-                          ? context.l10n.ui('最近七天', 'Last 7 days')
-                          : context.l10n.ui('查看全部', 'View all'),
+                          ? context.l10n.ui('最近七天', 'Last 7 days', '過去7日間')
+                          : context.l10n.ui('查看全部', 'View all', 'すべて表示'),
                     ),
                   ),
                   TextButton.icon(
@@ -408,7 +423,7 @@ class NoteListScreenState extends State<NoteListScreen>
                     icon: const Icon(Icons.calendar_month),
                     label: Text(
                       _day == null
-                          ? context.l10n.ui('日历', 'Calendar')
+                          ? context.l10n.ui('日历', 'Calendar', 'カレンダー')
                           : MaterialLocalizations.of(
                               context,
                             ).formatShortDate(_day!),
@@ -501,6 +516,7 @@ class NoteListScreenState extends State<NoteListScreen>
                     ? context.l10n.ui(
                         '删除前请确认选中的笔记。',
                         'Review selected notes before deleting them.',
+                        '削除する前に選択したノートを確認してください。',
                       )
                     : '',
                 showContext: false,
@@ -576,6 +592,7 @@ class NoteListScreenState extends State<NoteListScreen>
                             ? context.l10n.ui(
                                 '删除前请确认选中的笔记。',
                                 'Review selected notes before deleting them.',
+                                '削除する前に選択したノートを確認してください。',
                               )
                             : '',
                         showContext: false,

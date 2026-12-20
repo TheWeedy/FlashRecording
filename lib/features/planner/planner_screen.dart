@@ -1,3 +1,5 @@
+import 'matrix_view.dart';
+import '../../utils/app_localizations.dart';
 import 'planner_motion.dart';
 import '../../utils/record_day.dart';
 import '../../widgets/app_components.dart';
@@ -15,6 +17,8 @@ import 'planner_entry.dart';
 import 'planner_form.dart';
 import '../../utils/notification_service.dart';
 import '../../theme/app_theme.dart';
+
+enum _PlanAction { edit, delete, history, duplicate, style, archive }
 
 class PlannerScreen extends StatefulWidget {
   const PlannerScreen({
@@ -41,12 +45,31 @@ class _PlannerScreenState extends State<PlannerScreen> {
   bool busy = false;
   bool launched = false;
   int weekOffset = 0;
+  bool habitsCollapsed = false;
   bool showCompleted = false;
+  final views = List.generate(4, (_) => MatrixView());
+  String viewKey(int q) => 'planner.matrix.view.$q';
+  String quadrantName(int q, {bool compact = false}) => views[q].name.isEmpty
+      ? context.l10n.planQuadrant(q, compact: compact)
+      : views[q].name;
+  List<String> get names => List.generate(4, (i) => quadrantName(i));
+  List<String> get lists =>
+      (entries ?? const <PlanEntry>[])
+          .where((e) => !e.habit && e.taskList.isNotEmpty)
+          .map((e) => e.taskList)
+          .toSet()
+          .toList()
+        ..sort();
   static const visibilityKey = 'planner_matrix_show_completed';
   Future<void> restoreVisibility() async {
     final prefs = await SharedPreferences.getInstance();
     if (mounted) {
-      setState(() => showCompleted = prefs.getBool(visibilityKey) ?? false);
+      _updateRows(() {
+        showCompleted = prefs.getBool(visibilityKey) ?? false;
+        for (int i = 0; i < 4; i++) {
+          views[i] = MatrixView.decode(prefs.getString(viewKey(i)));
+        }
+      });
     }
   }
 
@@ -79,7 +102,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
       await CloudSyncService.instance.syncNow(force: true, throwOnError: true);
       await load();
     } catch (e) {
-      message('同步失败：$e');
+      if (!mounted) return;
+      message(context.l10n.ui('同步失败：$e', 'Sync failed: $e', '同期に失敗しました：$e'));
     }
   }
 
@@ -114,7 +138,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
               if (task != null) {
                 openEntry(task);
               } else {
-                message('此任务已删除');
+                message(
+                  context.l10n.ui('此任务已删除', 'Task deleted', '削除されたタスクです'),
+                );
               }
             }
           });
@@ -133,7 +159,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   Future<bool> persist(PlanEntry e, {bool remove = false}) async {
     if (busy) return false;
+    final l10n = context.l10n;
     busy = true;
+    final hadReminder = (e.baseline["reminder"] ?? -1) >= 0;
     try {
       if (remove) {
         await PlanStore.remove(e.id!);
@@ -144,17 +172,32 @@ class _PlannerScreenState extends State<PlannerScreen> {
       CloudSyncService.instance.plannerRevision.value++;
       if (!e.habit) await MatrixWidgetBridge.refresh();
 
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid ||
+          (Platform.isMacOS && (e.data['reminder'] >= 0 || hadReminder))) {
         try {
           final exact = await PlanReminders.update(e.id!, remove ? null : e);
-          if (exact == false) message('提醒已设置；系统未允许精确闹钟，送达时间可能延后。');
+          if (exact == false) {
+            message(
+              l10n.ui(
+                '提醒已设置；系统未允许精确闹钟，送达时间可能延后。',
+                'Reminder set. Exact alarms are disabled, so it may arrive late.',
+                '設定しました。正確なアラームが無効のため通知が遅れる場合があります。',
+              ),
+            );
+          }
         } catch (err) {
-          message('记录已保存，但系统提醒未更新：$err');
+          message(
+            l10n.ui(
+              '记录已保存，但系统提醒未更新：$err',
+              'Saved, but reminder update failed: $err',
+              '保存しましたが通知の更新に失敗しました：$err',
+            ),
+          );
         }
       }
       return true;
     } catch (err) {
-      message('保存失败：$err');
+      message(l10n.ui('保存失败：$err', 'Save failed: $err', '保存に失敗しました：$err'));
       return false;
     } finally {
       busy = false;
@@ -166,7 +209,12 @@ class _PlannerScreenState extends State<PlannerScreen> {
         ? await Navigator.push<PlanEntry>(
             context,
             MaterialPageRoute(
-              builder: (_) => PlanForm(e.copy(), fullscreen: true),
+              builder: (_) => PlanForm(
+                e.copy(),
+                fullscreen: true,
+                names: names,
+                lists: lists,
+              ),
             ),
           )
         : await showDialog<PlanEntry>(
@@ -176,13 +224,81 @@ class _PlannerScreenState extends State<PlannerScreen> {
     if (next != null && mounted) await persist(next);
   }
 
-  Future<void> quickAdd(int q) async {
-    final n = await showModalBottomSheet<PlanEntry>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => QuickTask(PlanEntry.fresh(false, q, RecordDay.today)),
-    );
-    if (n != null && mounted) await persist(n);
+  Future<void> quickAdd(int q, [BuildContext? anchor]) async {
+    final rule = views[q], day = RecordDay.today;
+    final entry = PlanEntry.fresh(false, q, day);
+    entry.data.addAll({
+      'list': rule.list,
+      'priority': rule.priority < 0 ? 0 : rule.priority,
+      'due': rule.defaultDue(day),
+    });
+    final content = QuickTask(entry, names: names, lists: lists);
+    final box = anchor?.findRenderObject() as RenderBox?;
+    final origin = box?.localToGlobal(Offset.zero);
+    final PlanEntry? n;
+    if (origin == null || MediaQuery.sizeOf(context).width < 640) {
+      n = await showModalBottomSheet<PlanEntry>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => content,
+      );
+    } else {
+      n = await showDialog<PlanEntry>(
+        context: context,
+        barrierColor: Colors.black12,
+        builder: (c) => SafeArea(
+          child: LayoutBuilder(
+            builder: (c, b) {
+              const w = 390.0;
+              final x = (origin.dx - w + 40).clamp(
+                8.0,
+                (b.maxWidth - w - 8).clamp(8.0, double.infinity),
+              );
+              final y = (origin.dy + 40).clamp(
+                8.0,
+                (b.maxHeight - 320).clamp(8.0, double.infinity),
+              );
+              return Stack(
+                children: [
+                  Positioned(
+                    left: x,
+                    top: y,
+                    child: Material(
+                      elevation: 10,
+                      borderRadius: BorderRadius.circular(18),
+                      clipBehavior: Clip.antiAlias,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: (b.maxWidth - 16).clamp(0, w),
+                          maxHeight: (b.maxHeight - y - 8).clamp(
+                            0,
+                            double.infinity,
+                          ),
+                        ),
+                        child: content,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    }
+    if (n != null && mounted) {
+      if (await persist(n) &&
+          mounted &&
+          !views[n.data['q']].matches(n, RecordDay.today)) {
+        message(
+          context.l10n.ui(
+            '已保存，任务不符合当前筛选',
+            'Saved outside current filter',
+            '保存しました。現在の絞り込みの対象外です',
+          ),
+        );
+      }
+    }
   }
 
   Future<void> openEntry(PlanEntry source) async {
@@ -198,7 +314,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
             if (e == null) {
               return Scaffold(
                 appBar: AppBar(),
-                body: const Center(child: Text('此计划已删除')),
+                body: Center(
+                  child: Text(
+                    context.l10n.ui('此计划已删除', 'Entry deleted', '削除された項目です'),
+                  ),
+                ),
               );
             }
             if (e.habit) {
@@ -215,6 +335,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
               edit: edit,
               menu: menu(e),
               tint: accent(e.data['q']),
+              names: names,
             );
           },
         ),
@@ -226,13 +347,31 @@ class _PlannerScreenState extends State<PlannerScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => MiuixPrompt(
-        title: Text('删除「${e.title}」？'),
-        content: Text(e.habit ? '打卡记录也会一起删除。' : '任务和子任务将一起删除。'),
+        title: Text(
+          context.l10n.ui(
+            '删除「${e.title}」？',
+            'Delete “${e.title}”?',
+            '「${e.title}」を削除しますか？',
+          ),
+        ),
+        content: Text(
+          e.habit
+              ? context.l10n.ui(
+                  '打卡记录也会一起删除。',
+                  'Check-in history will also be deleted.',
+                  '記録も削除されます。',
+                )
+              : context.l10n.ui(
+                  '任务和子任务将一起删除。',
+                  'Subtasks will also be deleted.',
+                  'サブタスクも削除されます。',
+                ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c),
-            child: const Text(
-              '取消',
+            child: Text(
+              context.l10n.cancel,
               style: TextStyle(
                 fontFamily: 'Roboto',
                 fontFamilyFallback: ['NotoSerifSC'],
@@ -241,8 +380,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(c, true),
-            child: const Text(
-              '删除',
+            child: Text(
+              context.l10n.delete,
               style: TextStyle(
                 fontFamily: 'Roboto',
                 fontFamilyFallback: ['NotoSerifSC'],
@@ -291,7 +430,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 TextFormField(
                   initialValue: initial,
                   maxLines: 3,
-                  decoration: const InputDecoration(hintText: '记录一下心得吧'),
+                  decoration: InputDecoration(
+                    hintText: context.l10n.ui(
+                      '记录一下心得吧',
+                      'Add a reflection…',
+                      '感想を記録…',
+                    ),
+                  ),
                   onChanged: (v) => value = v,
                 ),
               ],
@@ -300,11 +445,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
+              child: Text(context.l10n.cancel),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, (value, mood)),
-              child: const Text('保存'),
+              child: Text(context.l10n.save),
             ),
           ],
         ),
@@ -314,12 +459,46 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   Future<void> tick(PlanEntry e, DateTime d) async {
     if (busy ||
+        e.archived ||
         !e.scheduled(d) ||
         dateKey(d).compareTo(dateKey(RecordDay.today)) > 0) {
       return;
     }
-    final n = e.copy(), key = dateKey(d), goal = e.data['goal'] as int;
-    final count = e.count(d) >= goal ? 0 : e.count(d) + 1;
+    final n = e.copy(), key = dateKey(d), goal = e.target(d);
+    final count = e.complete(d) ? 0 : e.nextCount(d);
+    if (count == 0) {
+      final undo = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          alignment: Alignment.center,
+          title: Text(
+            c.l10n.ui(
+              '撤销这天的打卡？',
+              'Undo this day’s check-in?',
+              'この日の記録を取り消しますか？',
+            ),
+          ),
+          content: Text(
+            c.l10n.ui(
+              '$key 的进度和日志也将删除。',
+              'Progress and journal for $key will be deleted.',
+              '$key の進捗と日記も削除されます。',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text(c.l10n.cancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(c.l10n.delete),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || undo != true) return;
+    }
     var note = e.logs[key]?['note'] ?? '';
     int? mood = e.logs[key]?['mood'];
     if (count == goal && e.data['askLog']) {
@@ -331,7 +510,15 @@ class _PlannerScreenState extends State<PlannerScreen> {
     if (count == 0) {
       n.logs.remove(key);
     } else {
-      n.logs[key] = {'count': count, 'note': note, 'mood': ?mood};
+      n.logs[key] = {
+        ...?e.logs[key] as Map?,
+        'count': count,
+        'note': note,
+        'mood': ?mood,
+        if (count == goal) 'target': goal,
+        'unit': e.unit,
+      };
+      if (mood == null) n.logs[key].remove('mood');
     }
     if (await persist(n) && mounted && count > 0) {
       final overlay = Overlay.of(context, rootOverlay: true);
@@ -381,7 +568,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
                         style: const TextStyle(color: Colors.white),
                       ),
                       subtitle: Text(
-                        count == goal ? '已完成打卡' : '已打卡 · $count / $goal',
+                        count == goal
+                            ? context.l10n.ui('已完成打卡', 'Goal reached', '目標達成')
+                            : context.l10n.ui(
+                                '已打卡 · $count / $goal',
+                                'Logged · $count / $goal',
+                                '記録済み · $count / $goal',
+                              ),
                         style: const TextStyle(color: Color(0xff97b4ff)),
                       ),
                     ),
@@ -405,18 +598,150 @@ class _PlannerScreenState extends State<PlannerScreen> {
     DateTime month = DateTime(RecordDay.today.year, RecordDay.today.month);
     await showDialog(
       context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, rebuild) {
-          RecordDay.watch(c);
-          final e = entries!.where((x) => x.id == source.id).firstOrNull;
-          if (e == null) {
+      builder: (c) => ListenableBuilder(
+        listenable: matrixRevision,
+        builder: (c, _) => StatefulBuilder(
+          builder: (c, rebuild) {
+            RecordDay.watch(c);
+            final e = entries!.where((x) => x.id == source.id).firstOrNull;
+            if (e == null) {
+              return MiuixPrompt(
+                title: Text(
+                  context.l10n.ui('此习惯已删除', 'Habit deleted', '削除された習慣です'),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(c),
+                    child: Text(
+                      context.l10n.close,
+                      style: TextStyle(
+                        fontFamily: 'Roboto',
+                        fontFamilyFallback: ['NotoSerifSC'],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+            final now = RecordDay.today,
+                days = DateTime(month.year, month.month + 1, 0).day;
+            final dates = [
+              for (var i = 1; i <= days; i++)
+                DateTime(month.year, month.month, i),
+            ];
+            final stats = e.summary(month, now);
+            final done = stats.month, total = stats.total, rate = stats.rate;
+            final logs =
+                e.logs.entries
+                    .where(
+                      (r) =>
+                          r.key.toString().startsWith(
+                            dateKey(month).substring(0, 7),
+                          ) &&
+                          r.value['count'] > 0,
+                    )
+                    .toList()
+                  ..sort((a, b) => b.key.compareTo(a.key));
             return MiuixPrompt(
-              title: const Text('此习惯已删除'),
+              title: Row(
+                children: [
+                  HabitSymbol(e.data['icon'], badge: true),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      e.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: 430,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${context.l10n.ui('本月 $done 天 · 完成率 $rate%', 'This month: $done days · $rate%', '今月 $done日 · 達成率 $rate%')}\n${context.l10n.ui('累计 $total 天', 'Total: $total days', '累計 $total日')} · ${context.l10n.planStreak(e.streak(now))}',
+                        textAlign: TextAlign.center,
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            tooltip: context.l10n.ui(
+                              '上月',
+                              'Previous month',
+                              '前月',
+                            ),
+                            icon: const Icon(Icons.chevron_left),
+                            onPressed: () => rebuild(
+                              () =>
+                                  month = DateTime(month.year, month.month - 1),
+                            ),
+                          ),
+                          Flexible(
+                            child: Text(
+                              MaterialLocalizations.of(
+                                c,
+                              ).formatMonthYear(month),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: context.l10n.ui('下月', 'Next month', '翌月'),
+                            icon: const Icon(Icons.chevron_right),
+                            onPressed: () => rebuild(
+                              () =>
+                                  month = DateTime(month.year, month.month + 1),
+                            ),
+                          ),
+                        ],
+                      ),
+                      GridView.count(
+                        crossAxisCount: 7,
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        children: [
+                          for (var day = 1; day <= 7; day++)
+                            Center(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(context.l10n.planWeekday(day)),
+                              ),
+                            ),
+                          for (var i = 1; i < month.weekday; i++)
+                            const SizedBox(),
+                          for (final d in dates)
+                            dayButton(e, d, () async {
+                              await tick(e, d);
+                              if (c.mounted) rebuild(() {});
+                            }),
+                        ],
+                      ),
+                      for (final r in logs)
+                        ListTile(
+                          title: Text(
+                            [
+                              if (r.value['mood'] != null)
+                                faces[r.value['mood']],
+                              e.progress(DateTime.parse(r.key)),
+                              r.value['note'] ?? '',
+                            ].join(' ').trim(),
+                          ),
+                          subtitle: Text(r.key),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(c),
-                  child: const Text(
-                    '关闭',
+                  child: Text(
+                    context.l10n.close,
                     style: TextStyle(
                       fontFamily: 'Roboto',
                       fontFamilyFallback: ['NotoSerifSC'],
@@ -425,225 +750,226 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 ),
               ],
             );
-          }
-          final now = RecordDay.today,
-              days = DateTime(month.year, month.month + 1, 0).day;
-          final dates = [
-            for (var i = 1; i <= days; i++)
-              DateTime(month.year, month.month, i),
-          ];
-          final planned = dates
-              .where((d) => e.scheduled(d) && !d.isAfter(now))
-              .length;
-          final done = dates
-              .where((d) => e.scheduled(d) && e.complete(d))
-              .length;
-          final logs =
-              e.logs.entries
-                  .where(
-                    (r) =>
-                        r.key.toString().startsWith(
-                          dateKey(month).substring(0, 7),
-                        ) &&
-                        ((r.value['note'] as String).isNotEmpty ||
-                            r.value['mood'] != null),
-                  )
-                  .toList()
-                ..sort((a, b) => b.key.compareTo(a.key));
-          return MiuixPrompt(
-            title: Row(
-              children: [
-                HabitSymbol(e.data['icon'], badge: true),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    e.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-            content: SizedBox(
-              width: 430,
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '本月 $done 天   ·   完成率 ${planned == 0 ? 0 : (done * 100 / planned).round()}%\n累计 ${e.logs.values.where((r) => r["count"] >= e.data["goal"]).length} 天   ·   连续 ${e.streak(now)} 天',
-                      textAlign: TextAlign.center,
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        IconButton(
-                          tooltip: '上月',
-                          icon: const Icon(Icons.chevron_left),
-                          onPressed: () => rebuild(
-                            () => month = DateTime(month.year, month.month - 1),
-                          ),
-                        ),
-                        Text('${month.year} 年 ${month.month} 月'),
-                        IconButton(
-                          tooltip: '下月',
-                          icon: const Icon(Icons.chevron_right),
-                          onPressed: () => rebuild(
-                            () => month = DateTime(month.year, month.month + 1),
-                          ),
-                        ),
-                      ],
-                    ),
-                    GridView.count(
-                      crossAxisCount: 7,
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      children: [
-                        for (final s in '一二三四五六日'.split(''))
-                          Center(child: Text(s)),
-                        for (var i = 1; i < month.weekday; i++)
-                          const SizedBox(),
-                        for (final d in dates)
-                          dayButton(e, d, () async {
-                            await tick(e, d);
-                            if (c.mounted) rebuild(() {});
-                          }),
-                      ],
-                    ),
-                    for (final r in logs)
-                      ListTile(
-                        title: Text(
-                          [
-                            if (r.value['mood'] != null) faces[r.value['mood']],
-                            r.value['note'],
-                          ].join(' ').trim(),
-                        ),
-                        subtitle: Text(r.key),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(c),
-                child: const Text(
-                  '关闭',
-                  style: TextStyle(
-                    fontFamily: 'Roboto',
-                    fontFamilyFallback: ['NotoSerifSC'],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+          },
+        ),
       ),
     );
   }
 
   Widget dayButton(PlanEntry e, DateTime d, VoidCallback tap) {
-    final enabled = e.scheduled(d) && !d.isAfter(RecordDay.today),
+    final enabled =
+            !e.archived && e.scheduled(d) && !d.isAfter(RecordDay.today),
         done = e.complete(d);
     final colors = Theme.of(context).colorScheme;
     return Tooltip(
-      message: '${dateKey(d)}  ${e.count(d)}/${e.data["goal"]}',
+      message: '${dateKey(d)}  ${e.progress(d)}',
       child: InkWell(
         onTap: enabled ? tap : null,
         borderRadius: BorderRadius.circular(40),
         child: Center(
-          child: CircleAvatar(
-            radius: 15,
-            backgroundColor: done
-                ? colors.primary
-                : enabled
-                ? colors.secondaryContainer
-                : Colors.transparent,
-            foregroundColor: done
-                ? colors.onPrimary
-                : enabled
-                ? colors.onSecondaryContainer
-                : Theme.of(context).disabledColor,
-            child: AnimatedSwitcher(
-              duration: planMotion(context, 220),
-              transitionBuilder: (child, animation) => ScaleTransition(
-                scale: animation,
-                child: FadeTransition(opacity: animation, child: child),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              CircleAvatar(
+                radius: 15,
+                backgroundColor: done
+                    ? colors.primary
+                    : enabled
+                    ? colors.secondaryContainer
+                    : Colors.transparent,
+                foregroundColor: done
+                    ? colors.onPrimary
+                    : enabled
+                    ? colors.onSecondaryContainer
+                    : Theme.of(context).disabledColor,
+                child: AnimatedSwitcher(
+                  duration: planMotion(context, 220),
+                  transitionBuilder: (child, animation) => ScaleTransition(
+                    scale: animation,
+                    child: FadeTransition(opacity: animation, child: child),
+                  ),
+                  child: done
+                      ? const Icon(Icons.check, size: 17)
+                      : Text(
+                          '${d.day}',
+                          key: ValueKey(d),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                ),
               ),
-              child: done
-                  ? const Icon(Icons.check, size: 17)
-                  : Text(
-                      '${d.day}',
-                      key: ValueKey(d),
-                      style: const TextStyle(fontSize: 12),
-                    ),
-            ),
+              if (!done && e.count(d) > 0)
+                SizedBox.square(
+                  dimension: 29,
+                  child: CircularProgressIndicator(
+                    value: e.count(d) / e.target(d),
+                    strokeWidth: 2,
+                    color: colors.primary,
+                  ),
+                ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget menu(PlanEntry e) => PopupMenuButton<String>(
-    tooltip: '更多操作',
+  Future<void> chooseStyle(PlanEntry e) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        alignment: Alignment.center,
+        title: Text(c.l10n.ui('打卡样式', 'Check-in style', '記録スタイル')),
+        children: [
+          for (final style in ['slide', 'tap'])
+            ListTile(
+              leading: Icon(
+                style == 'slide' ? Icons.swipe_right : Icons.touch_app,
+              ),
+              title: Text(
+                style == 'slide'
+                    ? c.l10n.ui('滑动打卡', 'Slide to log', 'スライドで記録')
+                    : c.l10n.ui('点击打卡', 'Tap to log', 'タップで記録'),
+              ),
+              selected: (e.data['checkStyle'] ?? 'slide') == style,
+              onTap: () => Navigator.pop(c, style),
+            ),
+        ],
+      ),
+    );
+    if (result != null && mounted) {
+      await persist(e.copy()..data['checkStyle'] = result);
+    }
+  }
+
+  Widget menu(PlanEntry e) => PopupMenuButton<_PlanAction>(
+    padding: EdgeInsets.zero,
+    tooltip: context.l10n.ui('更多操作', 'More actions', 'その他の操作'),
     onSelected: (v) {
-      if (v == '编辑') {
+      if (v == _PlanAction.edit) {
         edit(e);
-      } else if (v == '删除') {
+      } else if (v == _PlanAction.delete) {
         remove(e);
-      } else if (v == '查看记录') {
+      } else if (v == _PlanAction.archive) {
+        persist(e.copy()..data['archived'] = !e.archived);
+      } else if (v == _PlanAction.style) {
+        chooseStyle(e);
+      } else if (v == _PlanAction.history) {
         details(e);
       } else {
         final n = e.copy()..id = null;
-        n.data['title'] = '${e.title}（副本）';
+        n.data['title'] = context.l10n.ui(
+          '${e.title}（副本）',
+          '${e.title} (copy)',
+          '${e.title}（コピー）',
+        );
         n.data['reminder'] = -1;
         edit(n);
       }
     },
     itemBuilder: (_) => [
-      for (final s in ['编辑', if (e.habit) '查看记录', if (!e.habit) '创建副本', '删除'])
-        PopupMenuItem(value: s, child: Text(s)),
-    ],
-  );
-  Widget habitCard(PlanEntry e, List<DateTime> week) => card(
-    Column(
-      children: [
-        ListTile(
-          leading: HabitSymbol(e.data['icon'], badge: true),
-          contentPadding: EdgeInsets.zero,
-          title: Text(e.title),
-          subtitle: Text(
-            '今日 ${e.count(RecordDay.today)}/${e.data["goal"]}   ·   连续 ${e.streak(RecordDay.today)} 天',
-          ),
-          onTap: () => openEntry(e),
-          trailing: menu(e),
+      PopupMenuItem(
+        value: _PlanAction.edit,
+        child: Text(context.l10n.ui('编辑', 'Edit', '編集')),
+      ),
+      if (e.habit) ...[
+        PopupMenuItem(
+          value: _PlanAction.style,
+          child: Text(context.l10n.ui('打卡样式', 'Check-in style', '記録スタイル')),
         ),
-        Row(
-          children: [
-            for (final d in week)
-              Expanded(
-                child: SizedBox(
-                  child: Column(
-                    children: [
-                      Text(
-                        '周${"一二三四五六日"[d.weekday - 1]}',
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                      SizedBox(
-                        height: 40,
-                        child: dayButton(e, d, () => tick(e, d)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
+        PopupMenuItem(
+          value: _PlanAction.archive,
+          child: Text(
+            e.archived
+                ? context.l10n.ui('恢复习惯', 'Restore habit', '復元')
+                : context.l10n.ui('归档', 'Archive', 'アーカイブ'),
+          ),
         ),
       ],
-    ),
+      if (e.habit)
+        PopupMenuItem(
+          value: _PlanAction.history,
+          child: Text(context.l10n.ui('查看记录', 'History', '記録を見る')),
+        )
+      else
+        PopupMenuItem(
+          value: _PlanAction.duplicate,
+          child: Text(context.l10n.ui('创建副本', 'Duplicate', '複製')),
+        ),
+      PopupMenuItem(
+        value: _PlanAction.delete,
+        child: Text(context.l10n.delete),
+      ),
+    ],
   );
-  Widget card(Widget child) => AppPanel(
+  Widget habitCard(PlanEntry e, List<DateTime> week) {
+    final info = ListTile(
+      dense: true,
+      minVerticalPadding: 0,
+      visualDensity: VisualDensity.compact,
+      minLeadingWidth: 30,
+      horizontalTitleGap: 8,
+      leading: SizedBox.square(
+        dimension: 32,
+        child: HabitSymbol(e.data['icon'], badge: true),
+      ),
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        e.title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.titleSmall,
+      ),
+      subtitle: Text(
+        '${context.l10n.ui("今日", "Today", "今日")} ${e.progress(RecordDay.today)} · ${context.l10n.planStreak(e.streak(RecordDay.today))}',
+      ),
+      onTap: () => openEntry(e),
+      trailing: menu(e),
+    );
+    final dates = Row(
+      children: [
+        for (final d in week)
+          Expanded(
+            child: SizedBox(
+              child: Column(
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      context.l10n.planWeekday(d.weekday),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ),
+                  SizedBox(
+                    height: 34,
+                    child: dayButton(e, d, () => tick(e, d)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+    return card(
+      LayoutBuilder(
+        builder: (c, b) {
+          if (b.maxWidth >= 590 && MediaQuery.textScalerOf(c).scale(14) <= 18) {
+            return Row(
+              children: [
+                Expanded(child: info),
+                const SizedBox(width: 12),
+                Expanded(child: dates),
+              ],
+            );
+          }
+          return Column(children: [info, dates]);
+        },
+      ),
+      compact: true,
+    );
+  }
+
+  Widget card(Widget child, {bool compact = false}) => AppPanel(
+    padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 3 : 6),
     child: Material(type: MaterialType.transparency, child: child),
   );
   Color accent(int q) {
@@ -727,370 +1053,461 @@ class _PlannerScreenState extends State<PlannerScreen> {
     child: child,
   );
 
-  List<PlanEntry> visibleTasks(int q) {
-    final list =
-        entries!
-            .map((e) => _pending[e.id] ?? e)
-            .where(
-              (e) =>
-                  !e.habit &&
-                  e.data['q'] == q &&
-                  (showCompleted || e.data['done'] != true),
-            )
-            .toList()
-          ..sort(compareMatrixTasks);
-    return list;
-  }
-
-  Widget compactQuadrant(int q) {
-    final tasks = visibleTasks(q);
-    return SizedBox(
-      key: ValueKey('quadrant-$q'),
-      height: (MediaQuery.sizeOf(context).height * .32)
-          .clamp(216, 330)
-          .toDouble(),
-      child: AppPanel(
-        padding: const EdgeInsets.all(8),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      onTap: () => openQuadrant(q),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Row(
-                            children: [
-                              marker(q),
-                              const SizedBox(width: 6),
-                              Text(
-                                quadrants[q],
-                                style: TextStyle(
-                                  color: accent(q),
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              PlanMetric(
-                                '${tasks.length}',
-                                style: Theme.of(context).textTheme.labelMedium,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '添加${quadrants[q]}任务',
-                    onPressed: () => quickAdd(q),
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 40,
-                    ),
-                    padding: EdgeInsets.zero,
-                    color: accent(q),
-                    iconSize: 18,
-                    icon: const Icon(Icons.add),
-                  ),
-                ],
-              ),
-              Divider(height: 8, color: accent(q).withValues(alpha: .18)),
-              Expanded(
-                child: tasks.isEmpty
-                    ? Center(
-                        child: Text(
-                          '暂无任务',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      )
-                    : ListView.builder(
-                        primary: false,
-                        padding: EdgeInsets.zero,
-                        itemCount: tasks.length,
-                        itemBuilder: (c, i) {
-                          final e = tasks[i],
-                              done = _checked(e),
-                              due = e.data['due'] as String;
-                          return _row(
-                            e,
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(
-                                  width: 30,
-                                  height: 42,
-                                  child: Checkbox(
-                                    semanticLabel: e.title,
-                                    value: done,
-                                    side: BorderSide(color: accent(q)),
-                                    onChanged: (_) => _toggleTask(e),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () => openEntry(e),
-                                    onLongPress: () => openQuadrant(q),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 8,
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          TaskInk(
-                                            e.title,
-                                            done: done,
-                                            maxLines: 2,
-                                            style: Theme.of(c)
-                                                .textTheme
-                                                .bodyMedium
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                          ),
-                                          if (due.isNotEmpty)
-                                            Text(
-                                              due,
-                                              style: Theme.of(c)
-                                                  .textTheme
-                                                  .labelSmall
-                                                  ?.copyWith(
-                                                    color:
-                                                        due.compareTo(
-                                                              dateKey(
-                                                                RecordDay.today,
-                                                              ),
-                                                            ) <
-                                                            0
-                                                        ? accent(0)
-                                                        : AppTheme.resolve(
-                                                            c,
-                                                            AppTheme.primary,
-                                                          ),
-                                                  ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-        ),
-      ),
+  Future<void> configure(int q, bool grouping) async {
+    final result = await editMatrixView(
+      context,
+      views[q],
+      context.l10n.planQuadrant(q),
+      lists,
+      grouping,
     );
-  }
-
-  Future<void> openQuadrant(int q) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (ctx) => Scaffold(
-          appBar: AppBar(title: Text(quadrants[q])),
-          body: ListenableBuilder(
-            listenable: matrixRevision,
-            builder: (context, _) {
-              RecordDay.watch(context);
-              return ListView(
-                padding: const EdgeInsets.all(12),
-                children: [quadrant(q)],
-              );
-            },
-          ),
-        ),
-      ),
-    );
+    if (!mounted || result == null) return;
+    _updateRows(() {
+      views[q] = result;
+      collapsed.removeWhere((s) => s.startsWith('$q:'));
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(viewKey(q), result.encode());
   }
 
   final matrixRevision = ValueNotifier<int>(0);
-  Widget quadrant(int q) {
-    final list = visibleTasks(q);
-    return card(
-      ConstrainedBox(
-        key: ValueKey('quadrant-$q'),
-        constraints: const BoxConstraints(minHeight: 164),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                marker(q),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    quadrants[q],
-                    style: TextStyle(
-                      color: accent(q),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                PlanMetric(
-                  '${list.length}',
-                  style: Theme.of(context).textTheme.labelLarge,
-                ),
-                QuietIconButton(
-                  tooltip: '添加${quadrants[q]}任务',
-                  onPressed: () => quickAdd(q),
-                  icon: Icons.add,
-                ),
-              ],
-            ),
-            if (list.isEmpty)
-              SizedBox(
-                height: 116,
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.inbox_outlined,
-                        color: AppTheme.resolve(context, AppTheme.faint),
-                        size: 25,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '暂无任务',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
+  Future<void> openQuadrant(int q) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (ctx) => ListenableBuilder(
+        listenable: matrixRevision,
+        builder: (c, _) {
+          RecordDay.watch(c);
+          return Scaffold(
+            appBar: AppBar(title: Text(quadrantName(q))),
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: quadrant(q, expanded: true),
               ),
-            for (int p = 0; p < periods.length; p++)
-              if (list.any((e) => e.period(RecordDay.today) == p))
-                Builder(
-                  key: ValueKey('$q:$p'),
-                  builder: (_) {
-                    final key = '$q:$p',
-                        items = list.where(
-                          (e) => e.period(RecordDay.today) == p,
-                        );
-                    return AnimatedSize(
-                      key: ValueKey(key),
-                      alignment: Alignment.topCenter,
-                      duration: planMotion(context, 220),
-                      curve: Curves.easeOutCubic,
-                      child: Column(
-                        children: [
-                          InkWell(
-                            onTap: () {
-                              setState(
-                                () => collapsed.contains(key)
-                                    ? collapsed.remove(key)
-                                    : collapsed.add(key),
-                              );
-                              matrixRevision.value++;
-                            },
-                            child: Row(
-                              children: [
-                                AnimatedRotation(
-                                  turns: collapsed.contains(key) ? -.25 : 0,
-                                  duration: planMotion(context, 210),
-                                  child: const Icon(Icons.arrow_drop_down),
-                                ),
-                                PlanMetric('${periods[p]}  ${items.length}'),
-                              ],
-                            ),
-                          ),
-                          if (!collapsed.contains(key))
-                            for (final e in items)
-                              _row(
-                                e,
-                                Column(
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Checkbox(
-                                          value: _checked(e),
-                                          onChanged: (_) => _toggleTask(e),
-                                        ),
-                                        Expanded(
-                                          child: InkWell(
-                                            onTap: () => openEntry(e),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                TaskInk(
-                                                  '${e.data["pin"] ? "↑ " : ""}${e.title}',
-                                                  done: _checked(e),
-                                                ),
-                                                if (e.data['tag'] != '' ||
-                                                    e.data['due'] != '')
-                                                  Text(
-                                                    [
-                                                      if (e.data['tag'] != '')
-                                                        '#${e.data["tag"]}',
-                                                      if (e.data['due'] != '')
-                                                        e.data['due'],
-                                                    ].join('  '),
-                                                    style: Theme.of(
-                                                      context,
-                                                    ).textTheme.labelSmall,
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                        menu(e),
-                                      ],
-                                    ),
-                                    for (
-                                      int i = 0;
-                                      i < e.data['steps'].length;
-                                      i++
-                                    )
-                                      CheckboxListTile(
-                                        dense: true,
-                                        contentPadding: const EdgeInsets.only(
-                                          left: 32,
-                                        ),
-                                        value: e.data['steps'][i]['done'],
-                                        title: TaskInk(
-                                          e.data['steps'][i]['text'],
-                                          done: e.data['steps'][i]['done'],
-                                        ),
-                                        onChanged: (v) {
-                                          final n = e.copy();
-                                          n.data['steps'][i]['done'] = v;
-                                          persist(n);
-                                        },
-                                      ),
-                                  ],
-                                ),
-                              ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-          ],
-        ),
+            ),
+          );
+        },
       ),
+    ),
+  );
+
+  Widget board(BoxConstraints box) {
+    final gap = box.maxWidth >= 640 ? 12.0 : 6.0;
+    final counts = List.filled(4, 0);
+    for (final e in entries!) {
+      if (!e.habit && (showCompleted || !e.data['done'])) counts[e.data['q']]++;
+    }
+    final maxCount = counts.reduce((a, b) => a > b ? a : b);
+    final height = (110 + maxCount * MediaQuery.textScalerOf(context).scale(60))
+        .clamp(176.0, (box.maxHeight * .37).clamp(220.0, 360.0));
+    return Column(
+      children: [
+        for (var first in [0, 2])
+          Padding(
+            padding: EdgeInsets.only(bottom: gap),
+            child: SizedBox(
+              height: height,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: quadrant(first)),
+                  SizedBox(width: gap),
+                  Expanded(child: quadrant(first + 1)),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 
+  Widget quadrant(int q, {bool expanded = false}) {
+    final rule = views[q], today = RecordDay.today, l = context.l10n;
+    final source = entries!
+        .map((e) => _pending[e.id] ?? e)
+        .where(
+          (e) =>
+              !e.habit &&
+              e.data['q'] == q &&
+              (showCompleted || !e.data['done']),
+        )
+        .toList();
+    final matches = source.where((e) => rule.matches(e, today)).toList()
+      ..sort(rule.compare);
+    final groups = <String, List<PlanEntry>>{};
+    for (final e in matches) {
+      (groups[rule.groupKey(e, today)] ??= []).add(e);
+    }
+    final keys = groups.keys.toList()..sort();
+    final rows = <Object>[];
+    for (final key in keys) {
+      if (rule.group != MatrixField.none) rows.add(key);
+      if (!collapsed.contains('$q:$key')) rows.addAll(groups[key]!);
+    }
+    final name = quadrantName(q), tone = accent(q);
+    var hover = false;
+    return LayoutBuilder(
+      key: ValueKey('quadrant-$q'),
+      builder: (c, b) {
+        final slim = b.maxWidth < 305;
+        final dense =
+            b.maxWidth < 166 ||
+            (slim &&
+                (rule.filtered || MediaQuery.textScalerOf(c).scale(13) > 14));
+        return StatefulBuilder(
+          builder: (c, refresh) {
+            final controls = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Builder(
+                  builder: (button) => IconButton(
+                    tooltip: l.ui(
+                      '添加$name任务',
+                      'Add task: $name',
+                      '$name にタスクを追加',
+                    ),
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    constraints: BoxConstraints.tightFor(
+                      width: slim ? 32 : 38,
+                      height: 36,
+                    ),
+                    iconSize: 20,
+                    color: tone,
+                    onPressed: () => quickAdd(q, button),
+                    icon: const Icon(Icons.add),
+                  ),
+                ),
+                PopupMenuButton<bool>(
+                  key: ValueKey('options-$q'),
+                  padding: EdgeInsets.zero,
+                  tooltip: l.ui(
+                    '$name · 象限选项',
+                    '$name · Options',
+                    '$name · 設定',
+                  ),
+                  icon: Icon(
+                    rule.filtered ? Icons.filter_alt : Icons.more_horiz,
+                    size: 19,
+                    color: tone,
+                  ),
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(slim ? 32 : 38, 36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: EdgeInsets.zero,
+                  ),
+                  onSelected: (grouping) => configure(q, grouping),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: false,
+                      child: Text(
+                        l.ui('编辑象限规则', 'Edit quadrant rules', '象限のルール'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: true,
+                      child: Text(l.ui('分组与排序', 'Group & sort', 'グループと並べ替え')),
+                    ),
+                  ],
+                ),
+              ],
+            );
+            final title = InkWell(
+              onTap: expanded ? null : () => openQuadrant(q),
+              child: Row(
+                children: [
+                  if (!slim) ...[marker(q), const SizedBox(width: 7)],
+                  Expanded(
+                    child: Text(
+                      quadrantName(q, compact: slim),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tone,
+                        fontWeight: FontWeight.w800,
+                        fontSize: slim ? 13 : 15,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+            final count = Text(
+              rule.filtered
+                  ? '${matches.length}/${source.length}'
+                  : '${matches.length}',
+              style: TextStyle(
+                color: tone,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            );
+            final header = Container(
+              color: tone.withValues(alpha: hover ? .12 : .06),
+              padding: EdgeInsets.only(
+                left: slim ? 7 : 10,
+                right: dense ? 8 : 3,
+              ),
+              child: dense
+                  ? Column(
+                      children: [
+                        SizedBox(
+                          height: 28,
+                          child: Row(
+                            children: [
+                              Expanded(child: title),
+                              const SizedBox(width: 3),
+                              count,
+                            ],
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: controls,
+                        ),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        Expanded(child: title),
+                        count,
+                        SizedBox(width: slim ? 5 : 10),
+                        AnimatedOpacity(
+                          opacity: hover || slim || rule.filtered ? 1 : .65,
+                          duration: planMotion(c, 120),
+                          child: controls,
+                        ),
+                      ],
+                    ),
+            );
+            return MouseRegion(
+              onEnter: (_) => refresh(() => hover = true),
+              onExit: (_) => refresh(() => hover = false),
+              child: AppPanel(
+                padding: EdgeInsets.zero,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(AppTheme.cardRadius(c)),
+                    child: Column(
+                      children: [
+                        header,
+                        Expanded(
+                          child: rows.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    rule.filtered
+                                        ? l.ui('无匹配任务', 'No matches', '該当なし')
+                                        : l.ui('暂无任务', 'No tasks', 'タスクなし'),
+                                    style: Theme.of(c).textTheme.bodySmall,
+                                  ),
+                                )
+                              : ListView.builder(
+                                  primary: false,
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: slim ? 4 : 8,
+                                  ),
+                                  itemCount: rows.length,
+                                  itemBuilder: (c, i) {
+                                    final row = rows[i];
+                                    if (row is PlanEntry) {
+                                      return _row(
+                                        row,
+                                        slim && !expanded
+                                            ? smallTask(row, q)
+                                            : wideTask(row),
+                                      );
+                                    }
+                                    final key = '$q:$row',
+                                        hidden = collapsed.contains(key);
+                                    return InkWell(
+                                      onTap: () => _updateRows(() {
+                                        if (!collapsed.remove(key)) {
+                                          collapsed.add(key);
+                                        }
+                                      }),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 4,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            AnimatedRotation(
+                                              turns: hidden ? -.25 : 0,
+                                              duration: planMotion(
+                                                context,
+                                                210,
+                                              ),
+                                              child: const Icon(
+                                                Icons.arrow_drop_down,
+                                                size: 18,
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: Text(
+                                                '${rule.label(l, row as String)}  ${groups[row]!.length}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: Theme.of(c)
+                                                    .textTheme
+                                                    .labelSmall
+                                                    ?.copyWith(
+                                                      color: AppTheme.resolve(
+                                                        c,
+                                                        AppTheme.muted,
+                                                      ),
+                                                    ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget smallTask(PlanEntry e, int q) {
+    final done = _checked(e), due = e.data['due'] as String;
+    final info = [
+      if (e.priority > 0) '⚑ ${priorityName(context.l10n, e.priority)}',
+      if (due != '') due,
+      if (e.taskList != '') e.taskList,
+    ].join(' · ');
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 30,
+          height: 38,
+          child: Checkbox(
+            semanticLabel: e.title,
+            value: done,
+            side: BorderSide(color: accent(q)),
+            onChanged: (_) => _toggleTask(e),
+          ),
+        ),
+        Expanded(
+          child: InkWell(
+            onTap: () => openEntry(e),
+            onLongPress: () => openQuadrant(q),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TaskInk(
+                    e.title,
+                    done: done,
+                    maxLines: 2,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  if (info.isNotEmpty)
+                    Text(
+                      info,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color:
+                            due.isNotEmpty &&
+                                due.compareTo(dateKey(RecordDay.today)) < 0
+                            ? accent(0)
+                            : accent(q),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget wideTask(PlanEntry e) => Column(
+    children: [
+      Row(
+        children: [
+          Checkbox(value: _checked(e), onChanged: (_) => _toggleTask(e)),
+          Expanded(
+            child: InkWell(
+              onTap: () => openEntry(e),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TaskInk(
+                    '${e.data["pin"] ? "↑ " : ""}${e.title}',
+                    done: _checked(e),
+                  ),
+                  if (e.taskList.isNotEmpty ||
+                      e.priority > 0 ||
+                      e.data['tag'] != '' ||
+                      e.data['due'] != '')
+                    Text(
+                      [
+                        if (e.priority > 0)
+                          '⚑ ${priorityName(context.l10n, e.priority)}',
+                        if (e.taskList.isNotEmpty) e.taskList,
+                        if (e.data['tag'] != '') '#${e.data["tag"]}',
+                        if (e.data['due'] != '') e.data['due'],
+                      ].join('  '),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                ],
+              ),
+            ),
+          ),
+          menu(e),
+        ],
+      ),
+      for (int i = 0; i < e.data['steps'].length; i++)
+        CheckboxListTile(
+          dense: true,
+          contentPadding: const EdgeInsets.only(left: 32),
+          value: e.data['steps'][i]['done'],
+          title: TaskInk(
+            e.data['steps'][i]['text'],
+            done: e.data['steps'][i]['done'],
+          ),
+          onChanged: (v) {
+            final n = e.copy();
+            n.data['steps'][i]['done'] = v;
+            persist(n);
+          },
+        ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
+    // This tab is kept alive even when the app language changes.
+    Localizations.localeOf(context);
     RecordDay.watch(context);
     if (error != null) {
       return Center(
-        child: TextButton(onPressed: load, child: Text('读取失败，重试：$error')),
+        child: TextButton(
+          onPressed: load,
+          child: Text(
+            context.l10n.ui(
+              '读取失败，重试：$error',
+              'Load failed. Retry: $error',
+              '読み込み失敗。再試行：$error',
+            ),
+          ),
+        ),
       );
     }
     if (entries == null) {
@@ -1100,170 +1517,240 @@ class _PlannerScreenState extends State<PlannerScreen> {
         week = [
           for (var i = -6; i <= 0; i++) shiftDay(today, i + weekOffset * 7),
         ];
-    final habits = entries!.where((e) => e.habit),
-        groups = habits.map((e) => e.data['group'] as String).toSet();
+    final habits = entries!.where((e) => e.habit && !e.archived).toList();
+    final archive = entries!.where((e) => e.habit && e.archived).toList();
+    final groups = <String, List<PlanEntry>>{};
+    for (final habit in habits) {
+      (groups[habit.data['group'] as String] ??= <PlanEntry>[]).add(habit);
+    }
     final scheduled = habits.where((h) => h.scheduled(today)).toList();
     final finished = scheduled.where((h) => h.complete(today)).length;
     return SafeArea(
       child: LayoutBuilder(
         builder: (c, box) => ListView(
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 108),
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 32),
           children: [
             if (widget.widgetAction == null) ...[
               SectionHeader(
+                compact: true,
                 eyebrow: '',
-                title: '习惯打卡',
+                title: context.l10n.ui('习惯打卡', 'Habits', '習慣'),
                 description: '',
                 showContext: false,
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     QuietIconButton(
-                      tooltip: '同步计划',
+                      tooltip: context.l10n.ui(
+                        '同步计划',
+                        'Sync planner',
+                        'プランを同期',
+                      ),
                       icon: Icons.sync,
                       onPressed: refresh,
                     ),
                     const SizedBox(width: 8),
                     QuietIconButton(
-                      tooltip: '添加习惯',
+                      tooltip: context.l10n.ui('添加习惯', 'Add habit', '習慣を追加'),
                       icon: Icons.add,
                       onPressed: () => edit(PlanEntry.fresh(true, 0, today)),
                     ),
                   ],
                 ),
               ),
-              if (scheduled.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, bottom: 4),
+              if (habits.isNotEmpty || archive.isNotEmpty)
+                InkWell(
+                  onTap: () =>
+                      setState(() => habitsCollapsed = !habitsCollapsed),
                   child: Row(
                     children: [
-                      PlanMetric(
-                        '今日完成  $finished / ${scheduled.length}',
-                        style: Theme.of(c).textTheme.labelLarge,
-                      ),
-                      const SizedBox(width: 16),
                       Expanded(
-                        child: TweenAnimationBuilder<double>(
-                          tween: Tween(
-                            begin: 0,
-                            end: finished / scheduled.length,
+                        child: Text(
+                          context.l10n.ui(
+                            '今日完成  $finished / ${scheduled.length}',
+                            'Today  $finished / ${scheduled.length}',
+                            '今日の達成  $finished / ${scheduled.length}',
                           ),
-                          duration: planMotion(c, 360),
-                          curve: Curves.easeOutCubic,
-                          builder: (_, progress, _) => LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 7,
+                          style: Theme.of(c).textTheme.labelLarge,
+                        ),
+                      ),
+                      if (scheduled.isNotEmpty)
+                        Expanded(
+                          child: LinearProgressIndicator(
+                            value: finished / scheduled.length,
+                            minHeight: 5,
                             borderRadius: BorderRadius.circular(8),
                           ),
                         ),
+                      Icon(
+                        habitsCollapsed ? Icons.expand_more : Icons.expand_less,
                       ),
                     ],
                   ),
                 ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    tooltip: '上一周',
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: () => setState(() => weekOffset--),
+              if (!habitsCollapsed) ...[
+                if (habits.isNotEmpty)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        tooltip: context.l10n.ui('上一周', 'Previous week', '前週'),
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed: () => setState(() => weekOffset--),
+                      ),
+                      Flexible(
+                        child: PlanMetric(
+                          '${dateKey(week.first)} — ${week.last.month}/${week.last.day}',
+                          style: Theme.of(c).textTheme.labelLarge,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: context.l10n.ui('下一周', 'Next week', '翌週'),
+                        icon: const Icon(Icons.chevron_right),
+                        onPressed: weekOffset < 0
+                            ? () => setState(() => weekOffset++)
+                            : null,
+                      ),
+                    ],
                   ),
-                  Flexible(
-                    child: PlanMetric(
-                      '${dateKey(week.first)} — ${week.last.month}/${week.last.day}',
+                if (habits.isEmpty && archive.isEmpty)
+                  card(
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.spa_outlined),
+                      title: Text(
+                        context.l10n.ui(
+                          '从一个小习惯开始',
+                          'Start with a small habit',
+                          '小さな習慣から始めよう',
+                        ),
+                      ),
+                      subtitle: Text(
+                        context.l10n.ui(
+                          '添加后，点日期即可打卡。',
+                          'Add a habit, then tap a date to check in.',
+                          '追加後、日付をタップして記録します。',
+                        ),
+                      ),
+                    ),
+                  ),
+                for (final group in groups.keys) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      group == '其他' ? c.l10n.planOther : group,
                       style: Theme.of(c).textTheme.labelLarge,
                     ),
                   ),
-                  IconButton(
-                    tooltip: '下一周',
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: weekOffset < 0
-                        ? () => setState(() => weekOffset++)
-                        : null,
+                  LayoutBuilder(
+                    builder: (context, bounds) {
+                      final columns =
+                          (bounds.maxWidth /
+                                  (MediaQuery.textScalerOf(context).scale(14) <=
+                                          18
+                                      ? 355
+                                      : 465))
+                              .floor()
+                              .clamp(1, groups[group]!.length.clamp(1, 3));
+                      final width =
+                          (bounds.maxWidth - 12 * (columns - 1)) / columns;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Wrap(
+                          spacing: 12,
+                          runSpacing: 6,
+                          children: [
+                            for (final e in groups[group]!)
+                              SizedBox(
+                                key: ValueKey(e.id),
+                                width: width,
+                                child: habitCard(e, week),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ],
-              ),
-              if (habits.isEmpty)
-                card(
-                  const ListTile(
-                    leading: Icon(Icons.spa_outlined),
-                    title: Text('从一个小习惯开始'),
-                    subtitle: Text('添加后，点日期即可打卡。'),
-                  ),
-                ),
-              for (final group in groups) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(group, style: Theme.of(c).textTheme.labelLarge),
-                ),
-                for (final e in habits.where((e) => e.data['group'] == group))
-                  Padding(
-                    key: ValueKey(e.id),
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: habitCard(e, week),
+                if (archive.isNotEmpty)
+                  ExpansionTile(
+                    title: Text(
+                      c.l10n.ui(
+                        '已归档（${archive.length}）',
+                        'Archive (${archive.length})',
+                        'アーカイブ（${archive.length}）',
+                      ),
+                    ),
+                    children: [
+                      for (final e in archive)
+                        ListTile(
+                          title: Text(e.title),
+                          onTap: () => openEntry(e),
+                          trailing: menu(e),
+                        ),
+                    ],
                   ),
               ],
-              const SizedBox(height: 18),
+              const SizedBox(height: 2),
             ],
             SectionHeader(
+              compact: true,
               trailing: PopupMenuButton<bool>(
-                tooltip: '四象限显示选项',
+                tooltip: context.l10n.ui(
+                  '四象限显示选项',
+                  'Matrix options',
+                  '表示オプション',
+                ),
                 icon: const Icon(Icons.more_vert),
                 onSelected: (_) => toggleVisibility(),
                 itemBuilder: (_) => [
                   CheckedPopupMenuItem(
                     value: true,
                     checked: showCompleted,
-                    child: const Text('显示已完成'),
+                    child: Text(
+                      context.l10n.ui('显示已完成', 'Show completed', '完了済みも表示'),
+                    ),
                   ),
                 ],
               ),
               eyebrow: '',
-              title: '四象限',
+              title: context.l10n.planMatrix,
               description: '',
               showContext: false,
             ),
-            const SizedBox(height: 12),
-            if (box.maxWidth >= 640)
-              for (var r = 0; r < 2; r++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: quadrant(2 * r)),
-                      const SizedBox(width: 12),
-                      Expanded(child: quadrant(2 * r + 1)),
-                    ],
-                  ),
-                )
-            else ...[
-              for (var r = 0; r < 2; r++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Row(
-                    children: [
-                      Expanded(child: compactQuadrant(2 * r)),
-                      const SizedBox(width: 10),
-                      Expanded(child: compactQuadrant(2 * r + 1)),
-                    ],
-                  ),
-                ),
-
-              const SizedBox(height: 12),
-            ],
+            const SizedBox(height: 6),
+            board(box),
             if (Platform.isAndroid)
               ExpansionTile(
-                title: const Text('澎湃 OS / MIUI 提醒设置'),
+                title: Text(
+                  context.l10n.ui(
+                    '澎湃 OS / MIUI 提醒设置',
+                    'HyperOS / MIUI reminders',
+                    'HyperOS / MIUI 通知設定',
+                  ),
+                ),
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: Text('请允许「计划提醒」通知。若锁屏后经常延迟，可在系统应用设置检查后台自启动和省电限制。'),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      context.l10n.ui(
+                        '请允许「计划提醒」通知。若锁屏后经常延迟，可在系统应用设置检查后台自启动和省电限制。',
+                        'Allow planner notifications. If reminders arrive late, check background startup and battery settings.',
+                        'プランの通知を許可してください。通知が遅れる場合は自動起動と省電力設定をご確認ください。',
+                      ),
+                    ),
                   ),
                   TextButton(
                     onPressed:
                         NotificationService.instance.openNotificationSettings,
-                    child: const Text('打开系统通知设置'),
+                    child: Text(
+                      context.l10n.ui(
+                        '打开系统通知设置',
+                        'Notification settings',
+                        '通知設定を開く',
+                      ),
+                    ),
                   ),
                 ],
               ),

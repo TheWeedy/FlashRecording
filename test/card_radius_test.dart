@@ -20,16 +20,19 @@ void main() {
     tester,
   ) async {
     for (final dark in [true, false]) {
-      for (final percent in [0, 60, 100]) {
+      for (final (percent, radius) in const [
+        (0, 0.0),
+        (60, 13.2),
+        (80, 24.2),
+        (90, 29.7),
+        (100, 35.2),
+      ]) {
         await tester.pumpWidget(
           MaterialApp(
             theme: AppTheme.light(dark: dark, cardRadiusPercent: percent),
             home: Builder(
               builder: (context) {
-                expect(
-                  AppTheme.cardRadius(context),
-                  closeTo(22 * percent / 100, .001),
-                );
+                expect(AppTheme.cardRadius(context), closeTo(radius, .001));
                 expect(
                   Theme.of(context).snackBarTheme.behavior,
                   SnackBarBehavior.fixed,

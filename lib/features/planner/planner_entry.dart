@@ -42,11 +42,74 @@ class PlanEntry {
   String get title => data['title'];
   Map get logs => data['logs'];
   int count(DateTime d) => logs[dateKey(d)]?['count'] ?? 0;
-  bool complete(DateTime d) => count(d) >= data['goal'];
-  bool scheduled(DateTime d) =>
-      dateKey(d).compareTo(data['start']) >= 0 &&
-      (data['end'] == '' || dateKey(d).compareTo(data['end']) <= 0) &&
-      (data['week'] as List).contains(d.weekday);
+  String get taskList => data['list'] ?? '';
+  int get priority => data['priority'] ?? 0;
+  bool get archived => data['archived'] == true;
+  String get unit => data['unit'] ?? '';
+  int get interval => (data['intervalDays'] as int? ?? 0).clamp(0, 365);
+  int get step => (data['amount'] as int? ?? 1).clamp(1, data['goal'] as int);
+  int target(DateTime day) {
+    final log = logs[dateKey(day)];
+    if (log == null) return data['goal'];
+    if (log['target'] != null) return log['target'];
+    final legacy = data['legacyGoal'] as int?;
+    if (!log.containsKey('unit') && legacy != null && count(day) >= legacy) {
+      return legacy;
+    }
+    return data['goal'];
+  }
+
+  bool complete(DateTime d) => count(d) >= target(d);
+  String progress(DateTime day) {
+    final log = logs[dateKey(day)];
+    final suffix = log == null
+        ? unit
+        : log['unit'] ?? data['legacyUnit'] ?? unit;
+    return '${count(day)}/${target(day)}${suffix == '' ? '' : ' $suffix'}';
+  }
+
+  int nextCount(DateTime d) => (count(d) + step).clamp(0, target(d));
+  bool scheduled(DateTime d) {
+    final day = dateKey(d);
+    if (day.compareTo(data['start']) < 0 ||
+        data['end'] != '' && day.compareTo(data['end']) > 0) {
+      return false;
+    }
+    if (interval < 2) return (data['week'] as List).contains(d.weekday);
+    // Calendar dates, not elapsed local hours across DST transitions.
+    final start = DateTime.parse(data['start']);
+    return DateTime.utc(d.year, d.month, d.day)
+                .difference(DateTime.utc(start.year, start.month, start.day))
+                .inDays %
+            interval ==
+        0;
+  }
+
+  ({int month, int total, int rate}) summary(DateTime month, DateTime now) {
+    var planned = 0, met = 0, total = 0, monthly = 0;
+    for (final key in logs.keys) {
+      final day = DateTime.tryParse(key);
+      if (day != null && !day.isAfter(now) && complete(day)) {
+        total++;
+        if (day.year == month.year && day.month == month.month) monthly++;
+      }
+    }
+    for (
+      var d = DateTime(month.year, month.month);
+      d.month == month.month && !d.isAfter(now);
+      d = shiftDay(d, 1)
+    ) {
+      if (!scheduled(d)) continue;
+      planned++;
+      if (complete(d)) met++;
+    }
+    return (
+      month: monthly,
+      total: total,
+      rate: planned == 0 ? 0 : (met * 100 / planned).round(),
+    );
+  }
+
   int streak(DateTime day) {
     var n = 0;
     var d = day;
@@ -121,6 +184,7 @@ class PlanStore {
     final int localId;
     final body = {...e.data}..remove('logs');
     if (e.id == null) {
+      if (!e.habit) body['createdAt'] = stamp;
       uid = await newPlanKey(t);
       localId = await t.insert('plan_keys', {'plan_id': uid});
       await t.insert('plan_definitions', {

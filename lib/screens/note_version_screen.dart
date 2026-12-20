@@ -92,10 +92,8 @@ class _NoteVersionState extends State<NoteVersionScreen> {
                     child: Builder(
                       builder: (context) => QuillEditor.basic(
                         controller: reader!,
-                        config: QuillEditorConfig(
+                        config: noteEditorConfig(context).copyWith(
                           showCursor: false,
-                          customStyles: noteStyles(context),
-                          embedBuilders: noteEmbeds,
                           padding: const EdgeInsets.fromLTRB(18, 16, 18, 60),
                         ),
                       ),

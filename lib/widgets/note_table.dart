@@ -5,6 +5,8 @@ import 'package:flutter_quill/flutter_quill.dart';
 import 'package:markdown/markdown.dart' as md;
 import '../utils/app_localizations.dart';
 import '../utils/note_markup.dart';
+import '../utils/app_preferences_service.dart';
+import '../theme/app_theme.dart';
 
 class NoteTableBuilder extends EmbedBuilder {
   const NoteTableBuilder();
@@ -16,14 +18,22 @@ class NoteTableBuilder extends EmbedBuilder {
   @override
   Widget build(BuildContext context, EmbedContext embedContext) {
     final source = toPlainText(embedContext.node);
-    final style = embedContext.textStyle;
+    final style = embedContext.textStyle.copyWith(
+      fontFamily: AppTheme.fontSerif,
+      fontFamilyFallback: AppTheme.fontFallback,
+      fontSize:
+          AppPreferencesService.instance.notifier.value.noteFontSize * .92,
+      fontWeight: FontWeight.w400,
+      height: 1.48,
+      color: Theme.of(context).colorScheme.onSurface,
+    );
     final colors = Theme.of(context).colorScheme;
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 10),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         border: Border.all(color: colors.outlineVariant),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(9),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -75,6 +85,18 @@ class NoteTableBuilder extends EmbedBuilder {
                       .length ??
                   1;
               final minWidth = box.maxWidth / columns.clamp(1, 1000);
+              final minCell =
+                  MediaQuery.textScalerOf(context).scale(style.fontSize ?? 16) *
+                  5.3;
+              // Let short identifier columns yield space to the description.
+              // Large grids and formulas retain a horizontal scroll viewport.
+              final fit =
+                  columns == 2 &&
+                  minWidth >= minCell &&
+                  !source.contains(r'$') &&
+                  !source.contains(r'\(') &&
+                  !source.contains('![') &&
+                  source.length < 4000;
               return MarkdownBody(
                 data: source,
                 extensionSet: md.ExtensionSet.gitHubFlavored,
@@ -85,10 +107,11 @@ class NoteTableBuilder extends EmbedBuilder {
                       p: style,
                       tableBody: style,
                       tableHead: style.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: colors.primary,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface,
                       ),
                       tableHeadAlign: TextAlign.left,
+                      tableVerticalAlignment: TableCellVerticalAlignment.middle,
                       tableBorder: TableBorder.symmetric(
                         inside: BorderSide(
                           color: colors.outlineVariant.withValues(alpha: .65),
@@ -97,18 +120,17 @@ class NoteTableBuilder extends EmbedBuilder {
                       tableCellsDecoration: BoxDecoration(
                         color: colors.onSurface.withValues(alpha: .035),
                       ),
-                      tableColumnWidth: FixedColumnWidth(
-                        minWidth.clamp(
-                          MediaQuery.textScalerOf(
-                                context,
-                              ).scale(style.fontSize ?? 16) *
-                              5.3,
-                          double.infinity,
-                        ),
-                      ),
+                      tableColumnWidth: fit
+                          ? MinColumnWidth(
+                              FixedColumnWidth(box.maxWidth * .72),
+                              const IntrinsicColumnWidth(),
+                            )
+                          : FixedColumnWidth(
+                              minWidth.clamp(minCell, double.infinity),
+                            ),
                       tableCellsPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 11,
+                        horizontal: 10,
+                        vertical: 8,
                       ),
                     ),
               );

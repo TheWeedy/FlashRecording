@@ -219,6 +219,7 @@ class SectionHeader extends StatelessWidget {
     required this.title,
     required this.description,
     this.trailing,
+    this.compact = false,
     this.showContext = true,
     this.showCompactMeta = false,
   });
@@ -227,6 +228,7 @@ class SectionHeader extends StatelessWidget {
   final String title;
   final String description;
   final Widget? trailing;
+  final bool compact;
   final bool showContext;
   final bool showCompactMeta;
 
@@ -240,7 +242,7 @@ class SectionHeader extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.only(bottom: 12),
+        padding: EdgeInsets.only(bottom: compact ? 3 : 12),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [

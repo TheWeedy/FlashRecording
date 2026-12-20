@@ -1,3 +1,4 @@
+import '../features/files/presentation/ocr_controls.dart';
 import '../widgets/miuix_controls.dart';
 import 'dart:async';
 
@@ -169,9 +170,17 @@ class _SettingsScreenState extends State<_SettingsPage> {
         await PlanReminders.refreshHabitDays();
       } catch (_) {
         if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('换日设置已保存，习惯提醒未刷新')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                context.l10n.ui(
+                  '换日设置已保存，习惯提醒未刷新',
+                  'Day boundary saved. Habit reminders were not updated.',
+                  '日付の切り替え設定を保存しましたが、習慣の通知は更新されませんでした。',
+                ),
+              ),
+            ),
+          );
         }
         return;
       }
@@ -484,13 +493,17 @@ class _SettingsScreenState extends State<_SettingsPage> {
   );
   List<Widget> _appearanceControls() => [
     _appearanceSwitch(),
+    const OcrControls(),
     MiuixSwitchTile(
       secondary: const Icon(Icons.nights_stay_outlined),
-      title: Text(context.l10n.ui('凌晨 4 点换日', 'Start the day at 4 AM')),
+      title: Text(
+        context.l10n.ui('凌晨 4 点换日', 'Start the day at 4 AM', '午前4時に日付を切り替える'),
+      ),
       subtitle: Text(
         context.l10n.ui(
           '开启后，00:00–03:59 计入前一天',
           'Count entries before 04:00 toward the previous day',
+          '午前4時より前の記録は前日分として扱います',
         ),
       ),
       value: _preferences.lateRollover,
@@ -499,12 +512,18 @@ class _SettingsScreenState extends State<_SettingsPage> {
     ),
     MiuixSwitchTile(
       secondary: const Icon(Icons.motion_photos_off_outlined),
-      title: Text(context.l10n.ui('墨水屏 · 关闭界面动效', 'E-ink · reduce motion')),
+      title: Text(
+        context.l10n.ui(
+          '墨水屏 · 关闭界面动效',
+          'E-ink · reduce motion',
+          '電子ペーパー・動きを減らす',
+        ),
+      ),
       value: _preferences.stillMode,
       onChanged: (v) => _savePreferences(_preferences.copyWith(stillMode: v)),
     ),
     ListTile(
-      title: Text(context.l10n.ui('界面字号', 'Interface text size')),
+      title: Text(context.l10n.ui('界面字号', 'Interface text size', '画面の文字サイズ')),
       trailing: DropdownButton<int>(
         value: _preferences.uiPercent,
         items: [

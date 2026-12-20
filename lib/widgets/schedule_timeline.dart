@@ -40,13 +40,12 @@ class ScheduleTimeline extends StatelessWidget {
     final columns = <String, List<TimeEvent>>{};
     String day(DateTime d) =>
         MaterialLocalizations.of(context).formatShortMonthDay(d);
-    if (week) {
-      for (var i = 0; i < 7; i++) {
-        columns[day(DateTime(date.year, date.month, date.day + i))] = [];
-      }
+    if (!week) return _daily(context, ordered, day(date));
+    for (var i = 0; i < 7; i++) {
+      columns[day(DateTime(date.year, date.month, date.day + i))] = [];
     }
     for (final e in ordered) {
-      (columns[week ? day(RecordDay.of(e.addedAt)) : tag(e)] ??= []).add(e);
+      (columns[day(RecordDay.of(e.addedAt))] ??= []).add(e);
     }
     final min = _start(ordered.first), max = ordered.map(_end).reduce(math.max);
     final step = max - min <= 120
@@ -71,10 +70,7 @@ class ScheduleTimeline extends StatelessWidget {
         final axis = MediaQuery.textScalerOf(context).scale(38) + 8;
         final widths = [
           for (final layout in layouts)
-            math.max(
-              (box.maxWidth - axis) / columns.length,
-              (week ? 84.0 : 108.0) * layout.$2,
-            ),
+            math.max((box.maxWidth - axis) / columns.length, 84.0 * layout.$2),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -201,6 +197,47 @@ class ScheduleTimeline extends StatelessWidget {
     );
   }
 
+  // Daily entries share one track. Use actual times instead of shifting
+  // overlapping blocks away from their labels on a fixed time axis.
+  Widget _daily(BuildContext context, List<TimeEvent> items, String dateLabel) {
+    final text = Theme.of(context).textTheme;
+    final muted = AppTheme.resolve(context, AppTheme.muted);
+    final timeStyle = text.labelMedium?.copyWith(
+      color: muted,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '$dateLabel   ·   ${_clock(_start(items.first))} – ${_clock(items.map(_end).reduce(math.max))}',
+          style: text.labelLarge?.copyWith(color: muted),
+        ),
+        const SizedBox(height: 12),
+        for (final e in items)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: MediaQuery.textScalerOf(context).scale(48),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_clock(_start(e)), style: timeStyle),
+                      if (e.recordMode != EventRecordMode.count)
+                        Text(_clock(_end(e)), style: timeStyle),
+                    ],
+                  ),
+                ),
+                Expanded(child: _block(context, e, null)),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   // Allocate parallel tracks using rendered bounds, including tiny/count entries.
   (List<(TimeEvent, int, double, double)>, int) _layout(
     List<TimeEvent> items,
@@ -223,8 +260,9 @@ class ScheduleTimeline extends StatelessWidget {
     return (result, math.max(1, free.length));
   }
 
-  Widget _block(BuildContext context, TimeEvent e, double h) {
-    final title = e.description.trim().isEmpty ? tag(e) : e.description.trim();
+  Widget _block(BuildContext context, TimeEvent e, double? h) {
+    final label = tag(e);
+    final title = e.description.trim().isEmpty ? label : e.description.trim();
     final time = _clock(_start(e)),
         count = e.recordMode == EventRecordMode.count;
     final info = count
@@ -237,7 +275,10 @@ class ScheduleTimeline extends StatelessWidget {
       child: Container(
         alignment: Alignment.topLeft,
         clipBehavior: Clip.antiAlias,
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        padding: EdgeInsets.symmetric(
+          horizontal: 6,
+          vertical: h == null ? 7 : 2,
+        ),
         decoration: BoxDecoration(
           color: Color.alphaBlend(
             base.withValues(alpha: count ? 0.31 : 0.19),
@@ -248,14 +289,34 @@ class ScheduleTimeline extends StatelessWidget {
           ),
           border: Border(left: BorderSide(color: base, width: 2)),
         ),
-        child: Text(
-          h > 50 ? '$title\n$time' : title,
-          maxLines: h > 50 ? 3 : 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(
-            context,
-          ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-        ),
+        child: h == null
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  if (title != label || !count)
+                    Text(
+                      [
+                        if (title != label) label,
+                        if (!count) duration(e.totalMinutes),
+                      ].join(' · '),
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                ],
+              )
+            : Text(
+                h > 50 ? '$title\n$time' : title,
+                maxLines: h > 50 ? 3 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(
+                  context,
+                ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
       ),
     );
   }

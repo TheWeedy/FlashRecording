@@ -329,12 +329,17 @@ $eventLines
   }
 
   Widget _buildPieChart() {
-    final entries = _tagStats.values.toList()
-      ..sort((a, b) {
-        final scoreA = a.minutes == 0 ? a.count : a.minutes;
-        final scoreB = b.minutes == 0 ? b.count : b.minutes;
-        return scoreB.compareTo(scoreA);
-      });
+    // Resolve the display colors here, not in the cached tag totals: the
+    // theme can change while the same statistics remain on screen.
+    final surface = AppTheme.resolve(context, AppTheme.surface);
+    final ink = AppTheme.resolve(context, AppTheme.ink);
+    final entries =
+        _tagStats.values.map((e) => e.forChart(surface, ink)).toList()
+          ..sort((a, b) {
+            final scoreA = a.minutes == 0 ? a.count : a.minutes;
+            final scoreB = b.minutes == 0 ? b.count : b.minutes;
+            return scoreB.compareTo(scoreA);
+          });
     final displayValues = <double>[
       for (final entry in entries)
         entry.minutes > 0
@@ -866,6 +871,19 @@ class _TagStats {
   final Color color;
   final int count;
   final int minutes;
+
+  _TagStats forChart(Color surface, Color ink) {
+    var tone = color.withValues(alpha: 1);
+    // The legend text sits on a 12% tint of its own color.
+    for (var i = 0; i < 10; i++) {
+      final bg = Color.alphaBlend(tone.withValues(alpha: .12), surface);
+      final a = bg.computeLuminance() + .05;
+      final b = tone.computeLuminance() + .05;
+      if (math.max(a, b) / math.min(a, b) >= 4.5) break;
+      tone = Color.lerp(tone, ink, .14)!;
+    }
+    return _TagStats(label: label, color: tone, count: count, minutes: minutes);
+  }
 }
 
 class _LegendChip extends StatelessWidget {

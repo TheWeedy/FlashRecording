@@ -1,3 +1,4 @@
+import 'features/planner/planner_reminders.dart';
 import 'widgets/app_components.dart';
 import 'features/planner/widget_bridge.dart';
 import 'dart:async';
@@ -54,6 +55,7 @@ class MyApp extends StatelessWidget {
           title: '$appDisplayName $appVersion',
           localizationsDelegates:
               FlutterQuillLocalizations.localizationsDelegates,
+          locale: l10n.locale,
           supportedLocales: FlutterQuillLocalizations.supportedLocales,
           theme: AppTheme.light(
             still: preferences.stillMode,
@@ -218,6 +220,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       return;
     }
     _foregroundSyncTimer = Timer.periodic(_foregroundSyncInterval, (_) {
+      if (Platform.isMacOS) unawaited(PlanReminders.refreshMac(daily: true));
       unawaited(_refreshCurrentPage(force: false));
     });
   }
@@ -242,6 +245,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     _navigationTimer?.cancel();
     if (state == AppLifecycleState.resumed) {
       _startForegroundSync();
+      if (Platform.isMacOS) unawaited(PlanReminders.refreshMac());
       unawaited(_refreshCurrentPage(force: false));
     }
   }
@@ -269,7 +273,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         _widgetRoute = MaterialPageRoute<void>(
           settings: const RouteSettings(name: '/matrix-widget'),
           builder: (_) => Scaffold(
-            appBar: AppBar(title: const Text('四象限')),
+            appBar: AppBar(title: Text(context.l10n.planMatrix)),
             body: PlannerScreen(widgetAction: action),
           ),
         ),
@@ -279,7 +283,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   Future<void> _bootstrap() async {
     await _loadEvents();
-    if (Platform.isMacOS) unawaited(MatrixWidgetBridge.refresh());
+    if (Platform.isMacOS) {
+      unawaited(MatrixWidgetBridge.refresh());
+      unawaited(PlanReminders.refreshMac());
+    }
     unawaited(_syncAndReload());
   }
 
@@ -404,9 +411,17 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       await PersistenceService().addEvent(event);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('保存失败，已保留输入，请重试')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              context.l10n.ui(
+                '保存失败，已保留输入，请重试',
+                'Save failed. Your changes are preserved. Try again.',
+                '保存に失敗しました。入力内容は残っています。再試行してください。',
+              ),
+            ),
+          ),
+        );
       }
       return false;
     }
@@ -470,9 +485,17 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       await PersistenceService().deleteEvents(ids);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('删除失败，请重试')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              context.l10n.ui(
+                '删除失败，请重试',
+                'Delete failed. Try again.',
+                '削除できませんでした。再試行してください。',
+              ),
+            ),
+          ),
+        );
       }
       return;
     }
@@ -621,10 +644,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         selectedIcon: const Icon(Icons.folder_copy),
         label: Text(l10n.navFiles),
       ),
-      const NavigationRailDestination(
-        icon: Icon(Icons.dashboard_outlined),
-        selectedIcon: Icon(Icons.dashboard),
-        label: Text("计划"),
+      NavigationRailDestination(
+        icon: const Icon(Icons.dashboard_outlined),
+        selectedIcon: const Icon(Icons.dashboard),
+        label: Text(l10n.navPlan),
       ),
     ];
 
@@ -665,10 +688,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             activeIcon: const Icon(Icons.folder_copy),
             label: l10n.navFiles,
           ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_outlined),
-            activeIcon: Icon(Icons.dashboard),
-            label: "计划",
+          BottomNavigationBarItem(
+            icon: const Icon(Icons.dashboard_outlined),
+            activeIcon: const Icon(Icons.dashboard),
+            label: l10n.navPlan,
           ),
         ],
         body: PageView(

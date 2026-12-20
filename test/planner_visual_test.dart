@@ -109,6 +109,7 @@ void main() {
         expect(t.getSize(first).height, greaterThanOrEqualTo(164));
         if (spec.$1 >= 640) {
           final other = find.byKey(const ValueKey('quadrant-1'));
+          expect(t.getBottomLeft(first).dy, t.getBottomLeft(other).dy);
           expect(
             t.getTopLeft(other).dx - t.getTopRight(first).dx,
             greaterThanOrEqualTo(12),
@@ -185,7 +186,7 @@ void main() {
             await t.pumpAndSettle();
             await t.tap(find.text('取消'));
             await t.pumpAndSettle();
-            await t.tap(find.text('查看打卡记录  ⌃'));
+            await t.tap(find.text('查看打卡记录'));
             await t.pumpAndSettle();
             expect(find.byTooltip('上月'), findsOneWidget);
             expect(t.takeException(), isNull);
