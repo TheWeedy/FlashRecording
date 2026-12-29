@@ -18,6 +18,20 @@ import 'planner_form.dart';
 import '../../utils/notification_service.dart';
 import '../../theme/app_theme.dart';
 
+enum _BoardLayout {
+  grid(Icons.grid_view_rounded),
+  vertical(Icons.view_agenda_outlined),
+  horizontal(Icons.view_column_outlined);
+
+  const _BoardLayout(this.icon);
+  final IconData icon;
+  String label(AppLocalizations l) => switch (this) {
+    grid => l.ui('四宫格 2×2', 'Grid 2×2', 'グリッド 2×2'),
+    vertical => l.ui('竖排', 'Vertical', '縦並び'),
+    horizontal => l.ui('横排', 'Horizontal', '横並び'),
+  };
+}
+
 enum _PlanAction { edit, delete, history, duplicate, style, archive }
 
 // Owned by the navigation shell: survives PageView disposal, not persisted to user settings.
@@ -74,11 +88,26 @@ class _PlannerScreenState extends State<PlannerScreen> {
           .toSet()
           .toList()
         ..sort();
+  static const _layoutKey = 'planner.matrix.layout';
+  _BoardLayout _layout = _BoardLayout.grid;
+
+  Future<void> _selectLayout(_BoardLayout layout) async {
+    if (_layout == layout) return;
+    setState(() => _layout = layout);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_layoutKey, layout.name);
+  }
+
   static const visibilityKey = 'planner_matrix_show_completed';
   Future<void> restoreVisibility() async {
     final prefs = await SharedPreferences.getInstance();
     if (mounted) {
       _updateRows(() {
+        final saved = prefs.getString(_layoutKey);
+        _layout = _BoardLayout.values.firstWhere(
+          (v) => v.name == saved,
+          orElse: () => _BoardLayout.grid,
+        );
         showCompleted = prefs.getBool(visibilityKey) ?? false;
         for (int i = 0; i < 4; i++) {
           views[i] = MatrixView.decode(prefs.getString(viewKey(i)));
@@ -109,16 +138,6 @@ class _PlannerScreenState extends State<PlannerScreen> {
     _clearFeedback();
     matrixRevision.dispose();
     super.dispose();
-  }
-
-  Future<void> refresh() async {
-    try {
-      await CloudSyncService.instance.syncNow(force: true, throwOnError: true);
-      await load();
-    } catch (e) {
-      if (!mounted) return;
-      message(context.l10n.ui('同步失败：$e', 'Sync failed: $e', '同期に失敗しました：$e'));
-    }
   }
 
   int _loadRequest = 0;
@@ -1106,32 +1125,84 @@ class _PlannerScreenState extends State<PlannerScreen> {
     ),
   );
 
+  Widget _layoutMenu() {
+    final l = context.l10n;
+    return PopupMenuButton<_BoardLayout>(
+      key: const ValueKey('matrix-layout'),
+      tooltip: l.ui('象限布局', 'Matrix layout', 'レイアウト'),
+      icon: Icon(_layout.icon, color: Theme.of(context).colorScheme.primary),
+      initialValue: _layout,
+      onSelected: _selectLayout,
+      itemBuilder: (_) => [
+        for (final mode in _BoardLayout.values)
+          PopupMenuItem(
+            value: mode,
+            key: ValueKey('layout-${mode.name}'),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(mode.icon, size: 21),
+                const SizedBox(width: 12),
+                Flexible(child: Text(mode.label(l))),
+                const SizedBox(width: 12),
+                if (_layout == mode) const Icon(Icons.check, size: 20),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget board(BoxConstraints box) {
-    final gap = box.maxWidth >= 640 ? 12.0 : 6.0;
+    final gap = box.maxWidth >= 640 ? 14.0 : 8.0;
     final counts = List.filled(4, 0);
     for (final e in entries!) {
       if (!e.habit && (showCompleted || !e.data['done'])) counts[e.data['q']]++;
     }
-    final maxCount = counts.reduce((a, b) => a > b ? a : b);
-    final height = (110 + maxCount * MediaQuery.textScalerOf(context).scale(60))
-        .clamp(176.0, (box.maxHeight * .37).clamp(220.0, 360.0));
+    final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    final stacked = _layout == _BoardLayout.vertical;
+    final strip = _layout == _BoardLayout.horizontal;
+    final limit = strip
+        ? (box.maxHeight - 124).clamp(268.0, 700.0)
+        : (box.maxHeight * (stacked ? .67 : .52)).clamp(308.0, 510.0);
+    double extent(int count) {
+      final min = stacked ? 184.0 : 244.0;
+      return (148 + count * 56 * scale).clamp(min, limit) +
+          ((scale - 1).clamp(0.0, 1.0) * 84);
+    }
+
+    final height = extent(counts.reduce((a, b) => a > b ? a : b));
+    if (strip) {
+      return _MatrixStrip(
+        height: height,
+        gap: gap,
+        children: [for (int i = 0; i < 4; i++) quadrant(i)],
+      );
+    }
     return Column(
       children: [
-        for (var first in [0, 2])
-          Padding(
-            padding: EdgeInsets.only(bottom: gap),
-            child: SizedBox(
-              height: height,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: quadrant(first)),
-                  SizedBox(width: gap),
-                  Expanded(child: quadrant(first + 1)),
-                ],
+        if (stacked)
+          for (int i = 0; i < 4; i++)
+            Padding(
+              padding: EdgeInsets.only(bottom: gap),
+              child: SizedBox(height: extent(counts[i]), child: quadrant(i)),
+            )
+        else
+          for (final first in [0, 2])
+            Padding(
+              padding: EdgeInsets.only(bottom: gap),
+              child: SizedBox(
+                height: height,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: quadrant(first)),
+                    SizedBox(width: gap),
+                    Expanded(child: quadrant(first + 1)),
+                  ],
+                ),
               ),
             ),
-          ),
       ],
     );
   }
@@ -1165,6 +1236,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
       key: ValueKey('quadrant-$q'),
       builder: (c, b) {
         final slim = b.maxWidth < 305;
+        final wrapTitle =
+            b.maxWidth < 196 &&
+            b.maxWidth < MediaQuery.textScalerOf(c).scale(150);
         final dense =
             b.maxWidth < 196 ||
             (slim &&
@@ -1245,12 +1319,12 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   Expanded(
                     child: Text(
                       quadrantName(q, compact: slim),
-                      maxLines: 1,
+                      maxLines: wrapTitle ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: tone,
                         fontWeight: FontWeight.w800,
-                        fontSize: slim ? 13 : 15,
+                        fontSize: slim ? 15 : 16,
                       ),
                     ),
                   ),
@@ -1263,7 +1337,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   : '${matches.length}',
               style: TextStyle(
                 color: tone,
-                fontSize: 12,
+                fontSize: 14,
                 fontWeight: FontWeight.w600,
               ),
             );
@@ -1279,7 +1353,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   ? Column(
                       children: [
                         SizedBox(
-                          height: 28,
+                          height: MediaQuery.textScalerOf(
+                            c,
+                          ).scale(wrapTitle ? 48 : 30).clamp(34.0, 100.0),
                           child: Row(
                             children: [
                               Expanded(child: title),
@@ -1348,7 +1424,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
                                           row,
                                           slim && !expanded
                                               ? smallTask(row, q)
-                                              : wideTask(row),
+                                              : wideTask(
+                                                  row,
+                                                  expanded: expanded,
+                                                ),
                                         );
                                       }
                                       final key = '$q:$row',
@@ -1384,7 +1463,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                                                       TextOverflow.ellipsis,
                                                   style: Theme.of(c)
                                                       .textTheme
-                                                      .labelSmall
+                                                      .labelMedium
                                                       ?.copyWith(
                                                         color: AppTheme.resolve(
                                                           c,
@@ -1424,8 +1503,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: 30,
-          height: 38,
+          width: 42,
+          height: 44,
           child: Checkbox(
             semanticLabel: e.title,
             value: done,
@@ -1438,7 +1517,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
             onTap: () => openEntry(e),
             onLongPress: () => openQuadrant(q),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.symmetric(vertical: 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1446,14 +1525,18 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     e.title,
                     done: done,
                     maxLines: 2,
-                    style: Theme.of(context).textTheme.bodyMedium,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodyLarge?.copyWith(height: 1.4),
                   ),
                   if (info.isNotEmpty)
                     Text(
                       info,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontSize: 13,
+                        height: 1.4,
                         color:
                             due.isNotEmpty &&
                                 due.compareTo(dateKey(RecordDay.today)) < 0
@@ -1470,7 +1553,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
     );
   }
 
-  Widget wideTask(PlanEntry e) => Column(
+  Widget wideTask(PlanEntry e, {required bool expanded}) => Column(
     children: [
       Row(
         children: [
@@ -1484,6 +1567,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   TaskInk(
                     '${e.data["pin"] ? "↑ " : ""}${e.title}',
                     done: _checked(e),
+                    maxLines: expanded ? null : 3,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodyLarge?.copyWith(height: 1.4),
                   ),
                   if (e.taskList.isNotEmpty ||
                       e.priority > 0 ||
@@ -1497,7 +1584,12 @@ class _PlannerScreenState extends State<PlannerScreen> {
                         if (e.data['tag'] != '') '#${e.data["tag"]}',
                         if (e.data['due'] != '') e.data['due'],
                       ].join('  '),
-                      style: Theme.of(context).textTheme.labelSmall,
+                      maxLines: expanded ? null : 2,
+                      overflow: expanded ? null : TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
                     ),
                 ],
               ),
@@ -1581,25 +1673,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 title: context.l10n.ui('习惯打卡', 'Habits', '習慣'),
                 description: '',
                 showContext: false,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    QuietIconButton(
-                      tooltip: context.l10n.ui(
-                        '同步计划',
-                        'Sync planner',
-                        'プランを同期',
-                      ),
-                      icon: Icons.sync,
-                      onPressed: refresh,
-                    ),
-                    const SizedBox(width: 8),
-                    QuietIconButton(
-                      tooltip: context.l10n.ui('添加习惯', 'Add habit', '習慣を追加'),
-                      icon: Icons.add,
-                      onPressed: () => edit(PlanEntry.fresh(true, 0, today)),
-                    ),
-                  ],
+                trailing: Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: QuietIconButton(
+                    tooltip: context.l10n.ui('添加习惯', 'Add habit', '習慣を追加'),
+                    icon: Icons.add,
+                    onPressed: () => edit(PlanEntry.fresh(true, 0, today)),
+                  ),
                 ),
               ),
               if (habits.isNotEmpty || archive.isNotEmpty)
@@ -1760,22 +1840,28 @@ class _PlannerScreenState extends State<PlannerScreen> {
             ],
             SectionHeader(
               compact: true,
-              trailing: PopupMenuButton<bool>(
-                padding: EdgeInsets.zero,
-                tooltip: context.l10n.ui(
-                  '四象限显示选项',
-                  'Matrix options',
-                  '表示オプション',
-                ),
-                icon: const Icon(Icons.more_vert),
-                onSelected: (_) => toggleVisibility(),
-                itemBuilder: (_) => [
-                  CheckedPopupMenuItem(
-                    value: true,
-                    checked: showCompleted,
-                    child: Text(
-                      context.l10n.ui('显示已完成', 'Show completed', '完了済みも表示'),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _layoutMenu(),
+                  PopupMenuButton<bool>(
+                    padding: EdgeInsets.zero,
+                    tooltip: context.l10n.ui(
+                      '四象限显示选项',
+                      'Matrix options',
+                      '表示オプション',
                     ),
+                    icon: const Icon(Icons.more_vert),
+                    onSelected: (_) => toggleVisibility(),
+                    itemBuilder: (_) => [
+                      CheckedPopupMenuItem(
+                        value: true,
+                        checked: showCompleted,
+                        child: Text(
+                          context.l10n.ui('显示已完成', 'Show completed', '完了済みも表示'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1888,6 +1974,146 @@ class _MatrixListState extends State<_MatrixList> {
               label: Text(more, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
           ),
+      ],
+    );
+  }
+}
+
+// Keep each lane wide enough for its own task menu and checkbox. On a phone
+// one viewport is one quadrant; paging and vertical list scrolling are separate.
+class _MatrixStrip extends StatelessWidget {
+  const _MatrixStrip({
+    required this.children,
+    required this.gap,
+    required this.height,
+  });
+  final List<Widget> children;
+  final double gap, height;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final minWidth = MediaQuery.textScalerOf(
+        context,
+      ).scale(320).clamp(320.0, 480.0);
+      final visible = (box.maxWidth / (minWidth + gap)).floor().clamp(1, 4);
+      if (visible == 4) {
+        return SizedBox(
+          height: height,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, card) in children.indexed) ...[
+                if (i > 0) SizedBox(width: gap),
+                Expanded(child: card),
+              ],
+            ],
+          ),
+        );
+      }
+      return _PagedQuadrants(
+        key: ValueKey(visible),
+        visible: visible,
+        height: height,
+        gap: gap,
+        children: children,
+      );
+    },
+  );
+}
+
+class _PagedQuadrants extends StatefulWidget {
+  const _PagedQuadrants({
+    super.key,
+    required this.visible,
+    required this.height,
+    required this.gap,
+    required this.children,
+  });
+  final int visible;
+  final double height, gap;
+  final List<Widget> children;
+  @override
+  State<_PagedQuadrants> createState() => _PagedQuadrantsState();
+}
+
+class _PagedQuadrantsState extends State<_PagedQuadrants> {
+  late final controller = PageController(
+    viewportFraction: 1 / widget.visible,
+    keepPage: false,
+  );
+  int first = 0;
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void move(int index) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      controller.jumpToPage(index);
+    } else {
+      controller.animateToPage(
+        index,
+        duration: AppTheme.medium,
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final range = widget.visible == 1
+        ? '${first + 1}'
+        : '${first + 1}–${first + widget.visible}';
+    return Column(
+      children: [
+        Row(
+          children: [
+            IconButton(
+              key: const ValueKey('previous-quadrant'),
+              tooltip: l.ui('上一象限', 'Previous quadrant', '前の象限'),
+              onPressed: first == 0 ? null : () => move(first - 1),
+              icon: const Icon(Icons.chevron_left),
+            ),
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  '${l.ui("左右滑动", "Swipe sideways", "左右にスワイプ")}  ·  $range / 4',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('next-quadrant'),
+              tooltip: l.ui('下一象限', 'Next quadrant', '次の象限'),
+              onPressed: first + widget.visible >= 4
+                  ? null
+                  : () => move(first + 1),
+              icon: const Icon(Icons.chevron_right),
+            ),
+          ],
+        ),
+        SizedBox(
+          height: widget.height,
+          child: PageView(
+            key: const ValueKey('matrix-strip'),
+            controller: controller,
+            padEnds: false,
+            onPageChanged: (value) => setState(() => first = value),
+            children: [
+              for (final child in widget.children)
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: widget.visible == 1 ? 0 : widget.gap / 2,
+                  ),
+                  child: child,
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }

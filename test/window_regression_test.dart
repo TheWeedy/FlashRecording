@@ -125,6 +125,12 @@ void main() {
     }
     await refresh();
     expect(find.text('Reading 0'), findsNothing);
+    expect(find.byTooltip('Sync planner'), findsNothing);
+    final add = find.byTooltip('Add habit');
+    expect(
+      t.getTopLeft(row).dy - t.getBottomLeft(add).dy,
+      greaterThanOrEqualTo(12),
+    );
     await snap(t, 'planner-complete');
     items.first.logs.clear();
     await refresh();
@@ -307,6 +313,15 @@ void main() {
       t.getTopLeft(find.text('Note editor font size')).dx,
       t.getTopLeft(radius).dx,
     );
+    final value = find.descendant(
+      of: find.ancestor(
+        of: find.text('Note editor font size'),
+        matching: find.byType(ListTile),
+      ),
+      matching: find.text('18'),
+    );
+    expect(t.widget<Text>(value).style!.fontSize, greaterThanOrEqualTo(16));
+    expect(AppPreferencesService.instance.notifier.value.noteFontSize, 18);
     await snap(t, 'appearance');
     await t.scrollUntilVisible(find.text('About'), 180, scrollable: scroll);
     await t.pumpAndSettle();

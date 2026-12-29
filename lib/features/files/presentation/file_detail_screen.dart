@@ -3,6 +3,7 @@ import '../data/ocr_engine.dart';
 import '../../../utils/ai_service.dart';
 import '../../../utils/ai_settings_service.dart';
 import '../../../widgets/miuix_controls.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -40,6 +41,7 @@ class FileDetailScreen extends StatefulWidget {
 class _FileDetailScreenState extends State<FileDetailScreen> {
   final FileLibraryService _service = FileLibraryService();
   late FileItem _item;
+  StreamSubscription<String>? _sharedOcrSubscription;
   _WebViewMode _webMode = _WebViewMode.snapshot;
   _ImageViewMode _imageMode = _ImageViewMode.image;
   _PdfViewMode _pdfMode = _PdfViewMode.markdown;
@@ -58,21 +60,80 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   void initState() {
     super.initState();
     _item = widget.item;
+    if (_item.kind == FileItemKind.image || _item.kind == FileItemKind.pdf) {
+      _sharedOcrSubscription = FileLibraryService.sharedOcrUpdates.listen(
+        _onSharedOcrUpdated,
+      );
+      if (_item.markdownPath.isEmpty && Platform.isAndroid) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_retryBackgroundOcr(silent: true));
+        });
+      }
+    }
     _loadText();
   }
 
+  @override
+  void dispose() {
+    unawaited(_sharedOcrSubscription?.cancel());
+    super.dispose();
+  }
+
+  Future<void> _onSharedOcrUpdated(String id) async {
+    if (id != _item.id || _isRefreshingOcr || _isRefreshingMarkdown) return;
+    final item = await _service.findById(id);
+    if (!mounted || item == null || _isRefreshingOcr || _isRefreshingMarkdown) {
+      return;
+    }
+    if (item.markdownPath.isNotEmpty && _item.markdownPath.isEmpty) {
+      _imageMode = _ImageViewMode.ocr;
+      _pdfMode = _PdfViewMode.markdown;
+    }
+    await _reloadTextForItem(item);
+  }
+
+  Future<void> _retryBackgroundOcr({bool silent = false}) async {
+    try {
+      await const MethodChannel(
+        'recordmytime/native_share',
+      ).invokeMethod<void>('retry', {'id': _item.id});
+      final fresh = await _service.findById(_item.id);
+      if (mounted && fresh != null) setState(() => _item = fresh);
+      if (!silent && mounted) {
+        _showMessage(
+          context.l10n.ui(
+            '已加入后台识别队列，完成后自动更新。',
+            'Queued for background OCR. This view will update automatically.',
+            'バックグラウンド認識に追加しました。完了後に自動更新します。',
+          ),
+        );
+      }
+    } catch (_) {
+      if (silent) return;
+      if (_item.kind == FileItemKind.image) {
+        await _refreshImageOcr();
+      } else if (_item.kind == FileItemKind.pdf) {
+        await _runMarkdownRefresh(
+          () => _service.refreshPdfMarkdown(_item, shared: true),
+        );
+      }
+    }
+  }
+
   Future<void> _loadText() async {
-    if (!_item.canAnswerWithAi) {
+    final item = _item;
+    if (!item.canAnswerWithAi ||
+        (item.kind == FileItemKind.pdf && item.markdownPath.isEmpty)) {
       setState(() {
         _isLoadingText = false;
       });
       return;
     }
     final fallback = context.l10n.markdownUpdateFailed;
-    final content = await _item
+    final content = await item
         .loadTextContent(includeMetadata: true)
         .catchError((_) => fallback);
-    if (!mounted) {
+    if (!mounted || !identical(item, _item)) {
       return;
     }
     setState(() {
@@ -540,6 +601,50 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     if (_isLoadingText) {
       return const Center(child: CircularProgressIndicator());
     }
+    if (_item.markdownPath.isEmpty &&
+        (_item.kind == FileItemKind.image || _item.kind == FileItemKind.pdf)) {
+      final failed =
+          _item.plainTextPreview == FileLibraryService.sharedOcrFailure;
+      final l = context.l10n;
+      return AppPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!failed) ...[
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(height: 12),
+            ],
+            Text(
+              failed
+                  ? l.ui(
+                      '后台识别未完成，可点击下方按钮重试。',
+                      'Background OCR did not finish. Tap below to retry.',
+                      'バックグラウンド認識が完了していません。下のボタンで再試行してください。',
+                    )
+                  : l.ui(
+                      '正在后台识别文字，完成后会自动更新…',
+                      'Recognizing text in background. This view will update automatically…',
+                      'バックグラウンドで文字を認識しています。完了すると自動更新されます…',
+                    ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: () => unawaited(_retryBackgroundOcr()),
+              icon: const Icon(Icons.refresh),
+              label: Text(
+                failed
+                    ? l.ui('重试识别', 'Retry OCR', '再試行')
+                    : l.ui('重新触发识别', 'Restart OCR', '再スキャン'),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return _buildCompactTextPanel(_textContent ?? context.l10n.noTextContent);
   }
 
@@ -862,7 +967,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         ),
       );
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         _showMessage(
           l.ui(
             'AI 整理失败，请检查模型是否支持图片',
@@ -870,6 +975,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
             '画像対応モデルを確認してください',
           ),
         );
+      }
     } finally {
       if (mounted) setState(() => _isRefreshingOcr = false);
     }

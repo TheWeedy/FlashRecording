@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+import '../widgets/bedtime_settings.dart';
 import '../features/files/presentation/ocr_controls.dart';
 import '../widgets/miuix_controls.dart';
 import 'dart:async';
@@ -159,6 +161,9 @@ class _SettingsScreenState extends State<_SettingsPage> {
   Future<void> _savePreferences(AppPreferences preferences) async {
     final dayChanged = preferences.lateRollover != _preferences.lateRollover;
     await _preferencesService.save(preferences);
+    if (dayChanged && Platform.isAndroid) {
+      await BedtimeSettings.refreshDayBoundary();
+    }
     if (!mounted) {
       return;
     }
@@ -568,7 +573,13 @@ class _SettingsScreenState extends State<_SettingsPage> {
     return ListTile(
       title: Text(label),
       leading: const Icon(Icons.format_size),
-      trailing: Text('${_preferences.noteFontSize}'),
+      trailing: Text(
+        '${_preferences.noteFontSize}',
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
       onTap: () async {
         final key = GlobalKey<FormState>();
         var input = '${_preferences.noteFontSize}';
@@ -816,6 +827,10 @@ class _SettingsScreenState extends State<_SettingsPage> {
           ),
           const SizedBox(height: AppTheme.space3),
           _appearancePanel(),
+          if (Platform.isAndroid) ...[
+            const SizedBox(height: 12),
+            const BedtimeSettings(),
+          ],
           const SizedBox(height: 12),
           _buildDataBackupPanel(),
         ],
@@ -1119,6 +1134,10 @@ class _SettingsScreenState extends State<_SettingsPage> {
                   ),
                   const SizedBox(height: 12),
                   _appearancePanel(),
+                  if (Platform.isAndroid) ...[
+                    const SizedBox(height: 12),
+                    const BedtimeSettings(),
+                  ],
                   const SizedBox(height: 12),
                   _buildDataBackupPanel(),
                   const SizedBox(height: 12),

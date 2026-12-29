@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
+import 'package:flutter/services.dart';
 import 'ocr_input_policy.dart';
 import 'ocr_layout.dart';
 import 'ocr_engine.dart';
@@ -49,7 +52,13 @@ class FileLibraryService {
   final DeletedRecordService _deletedRecordService = DeletedRecordService();
   final AiService _aiService = AiService();
 
-  bool get _supportsImageOcr => Platform.isAndroid || Platform.isIOS;
+  static final _sharedOcrUpdates = StreamController<String>.broadcast();
+  static Stream<String> get sharedOcrUpdates => _sharedOcrUpdates.stream;
+  static void notifySharedOcrUpdate(String id) {
+    if (!_sharedOcrUpdates.isClosed) _sharedOcrUpdates.add(id);
+  }
+
+  bool get supportsImageOcr => Platform.isAndroid || Platform.isIOS;
 
   Future<List<FileItem>> loadItems({
     String query = '',
@@ -353,33 +362,57 @@ class FileLibraryService {
     throw lastError ?? const FileLibraryException('Webpage download failed.');
   }
 
-  Future<FileItem> addFile(String sourcePath, {String? mimeType}) async {
+  Future<FileItem> addFile(
+    String sourcePath, {
+    String? mimeType,
+    String? sharedName,
+  }) async {
     final source = File(sourcePath);
     if (!await source.exists()) {
       throw const FileLibraryException('The selected file no longer exists.');
     }
     final now = DateTime.now();
     final id = _newId();
-    final detectedMime = mimeType ?? lookupMimeType(sourcePath) ?? '';
-    final kind = _kindForMime(detectedMime, sourcePath);
-    final ext = p.extension(sourcePath);
+    final name = sharedName ?? p.basename(sourcePath);
+    var detectedMime =
+        mimeType == null ||
+            mimeType.endsWith('/*') ||
+            mimeType == 'application/octet-stream' ||
+            mimeType.isEmpty
+        ? lookupMimeType(name) ?? mimeType ?? ''
+        : mimeType;
+    if (sharedName != null && !detectedMime.startsWith('image/')) {
+      final header = await source.open();
+      try {
+        // A provider can label an image as an arbitrary binary/file attachment.
+        final sniffed = lookupMimeType('', headerBytes: await header.read(32));
+        if (sniffed != null &&
+            (sniffed.startsWith('image/') || sniffed == 'application/pdf')) {
+          detectedMime = sniffed;
+        }
+      } finally {
+        await header.close();
+      }
+    }
+    final kind = _kindForMime(detectedMime, name);
+    final ext = p.extension(name);
     final directory = await _ensureDirectory('files');
     final safeName = _safeFilename(
-      '${id}_${p.basenameWithoutExtension(sourcePath)}$ext',
+      '${id}_${p.basenameWithoutExtension(name)}$ext',
     );
     final copied = await source.copy(p.join(directory.path, safeName));
-    if (kind == FileItemKind.pdf) {
+    if (kind == FileItemKind.pdf && sharedName == null) {
       return _addCopiedPdf(
         id: id,
         copied: copied,
-        originalName: p.basename(sourcePath),
+        originalName: name,
         mimeType: detectedMime.isEmpty ? 'application/pdf' : detectedMime,
         createdAt: now,
       );
     }
     if (kind == FileItemKind.image) {
-      final originalName = p.basename(sourcePath);
-      if (_supportsImageOcr) {
+      final originalName = name;
+      if (supportsImageOcr && sharedName == null) {
         return _addCopiedImage(
           id: id,
           copied: copied,
@@ -401,7 +434,7 @@ class FileLibraryService {
         : '';
     final item = FileItem(
       id: id,
-      title: p.basename(sourcePath),
+      title: name,
       kind: kind,
       mimeType: detectedMime,
       originalUrl: '',
@@ -507,7 +540,42 @@ class FileLibraryService {
     return item;
   }
 
-  Future<FileItem> refreshPdfMarkdown(FileItem item) async {
+  Future<void> processSharedFile(String id) async {
+    final item = await findById(id);
+    if (item == null || item.isArchived || item.markdownPath.isNotEmpty) return;
+    try {
+      if (item.kind == FileItemKind.image && supportsImageOcr) {
+        await refreshImageOcrMarkdown(item, shared: true);
+      } else if (item.kind == FileItemKind.pdf) {
+        await refreshPdfMarkdown(item, shared: true);
+      } else {
+        return;
+      }
+      _sharedOcrUpdates.add(id);
+    } on Exception {
+      // Keep the original and allow the detail action to retry the same record.
+      // Do not mark an interrupted job as an empty, successful OCR result.
+      final db = await LocalDatabase.instance.database;
+      await db.update(
+        'file_items',
+        {
+          'plain_text_preview': sharedOcrFailure,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: "id = ? AND COALESCE(markdown_path, '') = ''",
+        whereArgs: [id],
+      );
+      _sharedOcrUpdates.add(id);
+      CloudSyncService.instance.scheduleSync();
+    }
+  }
+
+  static const sharedOcrFailure = 'Background OCR failed. Try updating OCR.';
+
+  Future<FileItem> refreshPdfMarkdown(
+    FileItem item, {
+    bool shared = false,
+  }) async {
     if (item.kind != FileItemKind.pdf || item.localPath.isEmpty) {
       throw const FileLibraryException('This item is not a PDF.');
     }
@@ -515,7 +583,11 @@ class FileLibraryService {
     if (!await file.exists()) {
       throw const FileLibraryException('The stored PDF file is missing.');
     }
-    final extracted = await _extractPdfMarkdown(file, item.title);
+    final extracted = await _extractPdfMarkdown(
+      file,
+      item.title,
+      shared: shared,
+    );
     final directory = await _ensureDirectory('text');
     final markdownPath = item.markdownPath.isNotEmpty
         ? item.markdownPath
@@ -540,8 +612,12 @@ class FileLibraryService {
     return await findById(item.id) ?? item;
   }
 
-  Future<_ExtractedPdf> _extractPdfMarkdown(File file, String title) async {
-    if (!_supportsImageOcr) {
+  Future<_ExtractedPdf> _extractPdfMarkdown(
+    File file,
+    String title, {
+    bool shared = false,
+  }) async {
+    if (!supportsImageOcr) {
       return _extractPdfSelectableTextMarkdown(file, title);
     }
 
@@ -584,14 +660,15 @@ class FileLibraryService {
             pageImageFile,
             '$title - page $pageNumber',
             screenshot: false,
+            shared: shared,
             languageMode: ImageOcrLanguageMode.chineseEnglish,
           );
-          final pageText = extracted.plainText.trim();
+          final pageText = extracted.hasText ? extracted.plainText.trim() : '';
           final body = pageText.isEmpty
               ? 'No text was recognized on this page.'
               : pageText;
           pageSections.add('## Page $pageNumber\n\n$body');
-          plainTextParts.add(body);
+          if (pageText.isNotEmpty) plainTextParts.add(pageText);
         } catch (error) {
           failures.add('page $pageNumber: $error');
         } finally {
@@ -602,6 +679,13 @@ class FileLibraryService {
         }
       }
 
+      if (shared && plainTextParts.isEmpty) {
+        final fallback = await _extractPdfSelectableTextMarkdown(file, title);
+        if (fallback.hasText) return fallback;
+        if (failures.isNotEmpty || fallback.failed) {
+          throw const FileLibraryException(sharedOcrFailure);
+        }
+      }
       final pageCount = document.pagesCount;
       final body = pageSections.isEmpty
           ? 'No text was recognized in this PDF.'
@@ -610,6 +694,7 @@ class FileLibraryService {
           ? ''
           : '\n\n> OCR warnings: ${failures.join(' | ')}';
       return _ExtractedPdf(
+        hasText: plainTextParts.isNotEmpty,
         plainText: plainTextParts.isEmpty ? body : plainTextParts.join('\n\n'),
         markdown:
             '''
@@ -619,7 +704,7 @@ source_file: ${_yamlValue(file.path)}
 captured_at: $capturedAt
 page_count: $pageCount
 pdf_capture_mode: page_image_ocr
-ocr_status: ${pageSections.isEmpty ? 'empty' : 'recognized'}
+ocr_status: ${plainTextParts.isEmpty ? 'empty' : 'recognized'}
 scripts: [chinese, latin]
 tags: []
 ---
@@ -629,9 +714,15 @@ tags: []
 $body$failureBlock
 ''',
       );
+    } on FileLibraryException {
+      rethrow;
     } catch (error) {
       final fallback = await _extractPdfSelectableTextMarkdown(file, title);
+      if (shared && !fallback.hasText) {
+        throw const FileLibraryException(sharedOcrFailure);
+      }
       return _ExtractedPdf(
+        hasText: fallback.hasText,
         plainText: fallback.plainText,
         markdown: fallback.markdown.replaceFirst(
           'tags: []',
@@ -646,7 +737,9 @@ $body$failureBlock
   Future<_ExtractedPdf> _extractPdfSelectableTextMarkdown(
     File file,
     String title,
-  ) async {
+  ) => Isolate.run(() => _readPdf(file, title));
+
+  static Future<_ExtractedPdf> _readPdf(File file, String title) async {
     final capturedAt = DateTime.now().toIso8601String();
     try {
       final bytes = await file.readAsBytes();
@@ -661,6 +754,7 @@ $body$failureBlock
           ? 'No selectable text was found in this PDF.'
           : normalized;
       return _ExtractedPdf(
+        hasText: normalized.isNotEmpty,
         plainText: body,
         markdown:
             '''
@@ -681,6 +775,7 @@ $body
     } catch (error) {
       final body = 'Could not extract text from this PDF: $error';
       return _ExtractedPdf(
+        failed: true,
         plainText: body,
         markdown:
             '''
@@ -703,10 +798,11 @@ $body
 
   Future<FileItem> refreshImageOcrMarkdown(
     FileItem item, {
+    bool shared = false,
     OcrReview? review,
     ImageOcrLanguageMode languageMode = ImageOcrLanguageMode.chineseEnglish,
   }) async {
-    if (!_supportsImageOcr) {
+    if (!supportsImageOcr) {
       throw const FileLibraryException(
         'Image OCR is not available on this platform.',
       );
@@ -722,6 +818,7 @@ $body
       file,
       item.title,
       review: review,
+      shared: shared,
       preserveTitle: item.aiTitleGeneratedAt != null,
       languageMode: languageMode,
     );
@@ -739,13 +836,18 @@ $body
     await db.update(
       'file_items',
       {
-        'title': ocrTitle,
         'markdown_path': markdownFile.path,
         'plain_text_preview': _preview(extracted.plainText),
         'updated_at': DateTime.now().toIso8601String(),
       },
       where: 'id = ?',
       whereArgs: [item.id],
+    );
+    await db.update(
+      'file_items',
+      {'title': ocrTitle},
+      where: 'id = ? AND title = ? AND ai_title_generated_at IS NULL',
+      whereArgs: [item.id, item.title],
     );
     CloudSyncService.instance.scheduleSync();
     return await findById(item.id) ?? item;
@@ -757,17 +859,19 @@ $body
     required ImageOcrLanguageMode languageMode,
     bool screenshot = true,
     bool preserveTitle = false,
+    bool shared = false,
     OcrReview? review,
   }) async {
+    final worker = shared || Platform.isAndroid
+        ? const MethodChannel('recordmytime/share_ocr')
+        : null;
     final timer = Stopwatch()..start();
     final engine = screenshot ? await loadOcrEngine() : OcrEngine.fast;
     final capturedAt = DateTime.now().toIso8601String();
-    final decoded = await _decodeImageInfo(file);
+    final directory = await _ensureDirectory('ocr_tiles');
+    final (decoded, tiles) = await _prepareOcrTiles(file, directory);
     final imageWidth = decoded?.width;
     final imageHeight = decoded?.height;
-    final tiles = decoded == null
-        ? <_OcrTile>[_OcrTile(file: file, top: 0, height: 0, scale: 1.0)]
-        : await _buildOcrTileFiles(file, decoded);
     final usingTiles = tiles.length > 1 || tiles.first.file.path != file.path;
     final scripts = switch (languageMode) {
       ImageOcrLanguageMode.chineseEnglish => <TextRecognitionScript>[
@@ -786,6 +890,10 @@ $body
     final lines = <OcrLine>[];
     final latinFixes = <int, String>{};
     final failures = <String>[];
+    // Keep a last-resort copy of engine output when layout data is missing
+    // or the screenshot filter removes every line. Use only one script per tile.
+    final rawByTile = <int, String>{};
+    var recognizedTiles = 0;
     var blockSerial = 0;
     try {
       for (var scriptIndex = 0; scriptIndex < scripts.length; scriptIndex++) {
@@ -796,12 +904,33 @@ $body
           for (final tile in tiles) {
             late final RecognizedText recognized;
             try {
-              recognized = await recognizer.processImage(
-                InputImage.fromFilePath(tile.file.path),
-              );
+              final input = InputImage.fromFilePath(tile.file.path);
+              if (worker == null) {
+                recognized = await recognizer.processImage(input);
+              } else {
+                final result = await worker
+                    .invokeMapMethod<dynamic, dynamic>(
+                      'vision#startTextRecognizer',
+                      {
+                        'id': recognizer.id,
+                        'imageData': input.toJson(),
+                        'script': script.index,
+                      },
+                    )
+                    .timeout(const Duration(seconds: 45));
+                final raw = result?['text'];
+                if (raw is String && _hasOcrText(raw)) {
+                  rawByTile.putIfAbsent(tile.top, () => raw.trim());
+                }
+                recognized = RecognizedText.fromJson(result!);
+              }
             } catch (error) {
               failures.add('${script.name} at y=${tile.top}: $error');
               continue;
+            }
+            recognizedTiles++;
+            if (shared && _hasOcrText(recognized.text)) {
+              rawByTile.putIfAbsent(tile.top, () => recognized.text.trim());
             }
             for (final block in recognized.blocks) {
               final currentBlock = blockSerial++;
@@ -843,8 +972,9 @@ $body
                         ((left + right) / 2 - primary.left) /
                             math.max(1.0, primary.right - primary.left),
                       );
-                      if (corrected != primary.text)
+                      if (corrected != primary.text) {
                         latinFixes[overlap] = corrected;
+                      }
                     }
                     continue;
                   }
@@ -866,7 +996,12 @@ $body
         } catch (error) {
           failures.add('${script.name}: $error');
         } finally {
-          await recognizer.close().catchError((_) {});
+          final close = worker == null
+              ? recognizer.close()
+              : worker.invokeMethod<void>('vision#closeTextRecognizer', {
+                  'id': recognizer.id,
+                });
+          await close.timeout(const Duration(seconds: 5)).catchError((_) {});
         }
       }
     } finally {
@@ -894,13 +1029,23 @@ $body
       );
     }
     var engines = await refineOcr(file, lines, engine);
-    var parts = paragraphs(lines);
+    var parts = await _layoutOcrInWorker(lines, imageWidth, screenshot);
+    if (parts.isEmpty && rawByTile.isNotEmpty) {
+      final orderedTiles = rawByTile.keys.toList()..sort();
+      parts = {for (final top in orderedTiles) rawByTile[top]!}.toList();
+    }
+    if (shared &&
+        parts.isEmpty &&
+        (recognizedTiles == 0 || failures.isNotEmpty)) {
+      throw const FileLibraryException(sharedOcrFailure);
+    }
     timer.stop();
     if (review != null && original != null) {
-      if (parts.isEmpty)
+      if (parts.isEmpty) {
         throw const FileLibraryException(
           'No text was recognized in this image.',
         );
+      }
       final useEnhanced = await review(
         original.join('\n\n'),
         parts.join('\n\n'),
@@ -924,6 +1069,7 @@ $body
         ? ''
         : '\n\n> OCR warnings: ${failures.join(' | ')}';
     return _ExtractedOcr(
+      hasText: parts.isNotEmpty,
       suggestedTitle: heading,
       plainText: body,
       markdown:
@@ -1575,7 +1721,33 @@ $body
     return '${compact.substring(0, 180)}...';
   }
 
-  Future<img.Image?> _decodeImageInfo(File file) async {
+  static Future<(({int width, int height})?, List<_OcrTile>)> _prepareOcrTiles(
+    File file,
+    Directory directory,
+  ) => Isolate.run(() async {
+    final image = await _decodeImageInfo(file);
+    final result = image == null
+        ? [_OcrTile(file: file, top: 0, height: 0, scale: 1.0)]
+        : await _buildOcrTileFiles(file, image, directory);
+    return (
+      image == null ? null : (width: image.width, height: image.height),
+      result,
+    );
+  });
+
+  static Future<List<String>> _layoutOcrInWorker(
+    List<OcrLine> lines,
+    int? width,
+    bool screenshot,
+  ) => Isolate.run(
+    () => _reconstructOcrParagraphs(
+      lines,
+      imageWidth: width,
+      screenshot: screenshot,
+    ),
+  );
+
+  static Future<img.Image?> _decodeImageInfo(File file) async {
     try {
       return img.decodeImage(await file.readAsBytes());
     } catch (_) {
@@ -1583,7 +1755,11 @@ $body
     }
   }
 
-  Future<List<_OcrTile>> _buildOcrTileFiles(File file, img.Image image) async {
+  static Future<List<_OcrTile>> _buildOcrTileFiles(
+    File file,
+    img.Image image,
+    Directory directory,
+  ) async {
     const longImageHeightThreshold = 4096;
     const longImageRatioThreshold = 4.0;
     const tileHeight = 2560;
@@ -1598,7 +1774,6 @@ $body
       return [_OcrTile(file: file, top: 0, height: image.height, scale: 1.0)];
     }
 
-    final directory = await _ensureDirectory('ocr_tiles');
     final tiles = <_OcrTile>[];
     var top = 0;
     final runId = DateTime.now().microsecondsSinceEpoch;
@@ -1638,10 +1813,13 @@ $body
     return tiles;
   }
 
+  static bool _hasOcrText(String value) =>
+      RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(value);
+
   String _cleanOcrLine(String value) =>
       value.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-  List<String> _reconstructOcrParagraphs(
+  static List<String> _reconstructOcrParagraphs(
     List<OcrLine> rawLines, {
     required int? imageWidth,
     required bool screenshot,
@@ -1726,7 +1904,7 @@ $body
         .toList();
   }
 
-  bool _shouldStartOcrParagraph(
+  static bool _shouldStartOcrParagraph(
     OcrLine previous,
     OcrLine current, {
     required double medianHeight,
@@ -1762,24 +1940,24 @@ $body
     return false;
   }
 
-  bool _startsStructuredLine(String value) {
+  static bool _startsStructuredLine(String value) {
     final trimmed = value.trim();
     return RegExp(
       r'^([\-•●▪▫*]|\d+[.．、)](?!\d)|[一二三四五六七八九十]+[、.])',
     ).hasMatch(trimmed);
   }
 
-  bool _endsSentence(String value) =>
+  static bool _endsSentence(String value) =>
       RegExp(r'''[。！？!?；;：:]["'”’」』）)]?$''').hasMatch(value.trim());
 
-  bool _looksLikeStandaloneHeading(String value) {
+  static bool _looksLikeStandaloneHeading(String value) {
     final compact = value.trim();
     return compact.length <= 18 &&
         !RegExp(r'[，,。.!！？?；;：:]$').hasMatch(compact) &&
         RegExp(r'[\u4e00-\u9fffA-Za-z]').hasMatch(compact);
   }
 
-  String _joinOcrLines(String previous, String current) {
+  static String _joinOcrLines(String previous, String current) {
     final left = previous.trimRight();
     final right = current.trimLeft();
     if (left.isEmpty) {
@@ -1801,23 +1979,25 @@ $body
     return '$left $right';
   }
 
-  bool _isCjkTextBoundary(String left, String right) {
+  static bool _isCjkTextBoundary(String left, String right) {
     final leftChar = _lastRune(left);
     final rightChar = _firstRune(right);
     return RegExp(r'[\u4e00-\u9fff\u3040-\u30ff]').hasMatch(leftChar) ||
         RegExp(r'[\u4e00-\u9fff\u3040-\u30ff]').hasMatch(rightChar);
   }
 
-  bool _isLatinTextBoundary(String left, String right) {
+  static bool _isLatinTextBoundary(String left, String right) {
     final leftChar = _lastRune(left);
     final rightChar = _firstRune(right);
     return RegExp(r'[A-Za-z]').hasMatch(leftChar) &&
         RegExp(r'[A-Za-z]').hasMatch(rightChar);
   }
 
-  String _firstRune(String value) => String.fromCharCode(value.runes.first);
+  static String _firstRune(String value) =>
+      String.fromCharCode(value.runes.first);
 
-  String _lastRune(String value) => String.fromCharCode(value.runes.last);
+  static String _lastRune(String value) =>
+      String.fromCharCode(value.runes.last);
 
   bool _isUsefulSupplementalOcrLine(String line) {
     final compact = line.replaceAll(RegExp(r'\s+'), '');
@@ -1838,8 +2018,9 @@ $body
     if (RegExp(
       r'^(?:[A-Za-z]{1,6}[-_]?\d{3,}[A-Za-z]{0,3}|\d+(?:[.]\d+)?(?:[kMG]?Hz|[mk]?W|m?V|m?A))$',
       caseSensitive: false,
-    ).hasMatch(compact))
+    ).hasMatch(compact)) {
       return true;
+    }
     if (validCount < 4) {
       return false;
     }
@@ -1945,7 +2126,7 @@ $body
     return false;
   }
 
-  String _ocrDedupeKey(String value) {
+  static String _ocrDedupeKey(String value) {
     return value
         .toLowerCase()
         .replaceAll(RegExp(r'\s+'), '')
@@ -1956,7 +2137,7 @@ $body
         .trim();
   }
 
-  bool _isSimilarOcrText(String a, String b) {
+  static bool _isSimilarOcrText(String a, String b) {
     final left = _ocrDedupeKey(a);
     final right = _ocrDedupeKey(b);
     if (left.length < 12 || right.length < 12) {
@@ -1970,7 +2151,7 @@ $body
     return _boundedEditDistance(left, right, 2) <= 2;
   }
 
-  int _boundedEditDistance(String a, String b, int maxDistance) {
+  static int _boundedEditDistance(String a, String b, int maxDistance) {
     final left = a.runes.toList();
     final right = b.runes.toList();
     if ((left.length - right.length).abs() > maxDistance) {
@@ -2156,7 +2337,7 @@ ${jsonEncode(payload)}
         lower.contains('请在微信客户端打开');
   }
 
-  String _yamlValue(String value) {
+  static String _yamlValue(String value) {
     return jsonEncode(value);
   }
 
@@ -2191,7 +2372,15 @@ class _CapturedWebpage {
 }
 
 class _ExtractedPdf {
-  const _ExtractedPdf({required this.markdown, required this.plainText});
+  const _ExtractedPdf({
+    required this.markdown,
+    required this.plainText,
+    this.hasText = false,
+    this.failed = false,
+  });
+
+  final bool hasText;
+  final bool failed;
 
   final String markdown;
   final String plainText;
@@ -2199,11 +2388,13 @@ class _ExtractedPdf {
 
 class _ExtractedOcr {
   const _ExtractedOcr({
+    required this.hasText,
     required this.suggestedTitle,
     required this.markdown,
     required this.plainText,
   });
 
+  final bool hasText;
   final String suggestedTitle;
   final String markdown;
   final String plainText;

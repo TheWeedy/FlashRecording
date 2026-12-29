@@ -1,0 +1,19 @@
+<resources>
+    <string name="bedtime_name">睡前倒计时</string>
+    <string name="bedtime_until">☾  距睡觉 · %1$s</string>
+    <string name="bedtime_overtime">⚠  已过睡觉 · %1$s</string>
+    <string name="bedtime_reminder_channel">睡前倒计时提醒</string>
+    <string name="bedtime_reminder_text">距离睡觉还有%1$d小时，请合理安排时间！</string>
+    <string name="bedtime_note_channel">睡前便签通知</string>
+    <string name="bedtime_note_title">睡前还打算干什么</string>
+    <string name="bedtime_note_subtitle">常驻到指定时间自动消失，可随时点击修改内容。</string>
+    <string name="bedtime_note_hint">睡前还打算干什么（例如：洗漱、收拾东西）</string>
+    <string name="bedtime_note_cutoff_label">常驻截止时间（到点自动取消）</string>
+    <string name="bedtime_today">今天</string>
+    <string name="bedtime_tomorrow">明天</string>
+    <string name="bedtime_note_turn_off">关闭通知</string>
+    <string name="bedtime_note_save">保存并常驻</string>
+    <string name="bedtime_note_turned_off">已关闭睡前常驻提醒</string>
+    <string name="bedtime_note_saved">已保存，将常驻到设定截止时间</string>
+    <string name="bedtime_note_empty">点击填写睡前计划</string>
+</resources>

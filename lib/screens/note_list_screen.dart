@@ -8,6 +8,7 @@ import '../utils/app_localizations.dart';
 import '../utils/cloud_sync_service.dart';
 import '../utils/format_utils.dart' as fmt;
 import '../utils/note_persistence.dart';
+import '../utils/note_stats.dart';
 import '../widgets/app_components.dart';
 import '../widgets/archived_items_sheet.dart';
 import '../widgets/page_fab.dart';
@@ -248,10 +249,11 @@ class NoteListScreenState extends State<NoteListScreen>
             '${gap.inMinutes.clamp(0, 59)}m',
             '${gap.inMinutes.clamp(0, 59)}分',
           );
+    final todayChars = todayNoteCharacterCount(_notes);
     return context.l10n.ui(
-      '距上次编辑 $label',
-      'Last edit: $label ago',
-      '最終編集から$label',
+      '距上次编辑 $label · 今日 $todayChars 字',
+      'Last edit: $label ago · Today: $todayChars chars',
+      '最終編集から$label · 今日 $todayChars 字',
     );
   }
 

@@ -1,0 +1,19 @@
+<resources>
+    <string name="bedtime_name">就寝まで</string>
+    <string name="bedtime_until">☾  就寝 · %1$s</string>
+    <string name="bedtime_overtime">⚠  就寝超過 · %1$s</string>
+    <string name="bedtime_reminder_channel">就寝カウントダウン通知</string>
+    <string name="bedtime_reminder_text">就寝まであと%1$d時間です。時間を有効に使いましょう！</string>
+    <string name="bedtime_note_channel">就寝前メモ通知</string>
+    <string name="bedtime_note_title">寝る前にやりたいこと</string>
+    <string name="bedtime_note_subtitle">指定時刻まで常駐し、自動で消えます。タップで編集できます。</string>
+    <string name="bedtime_note_hint">寝る前にまだ何かしますか？</string>
+    <string name="bedtime_note_cutoff_label">常駐終了時刻（自動で解除）</string>
+    <string name="bedtime_today">今日</string>
+    <string name="bedtime_tomorrow">明日</string>
+    <string name="bedtime_note_turn_off">通知を停止</string>
+    <string name="bedtime_note_save">保存して常駐</string>
+    <string name="bedtime_note_turned_off">常駐通知を停止しました</string>
+    <string name="bedtime_note_saved">指定した時刻まで常駐します</string>
+    <string name="bedtime_note_empty">タップして編集</string>
+</resources>

@@ -5,8 +5,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart';
-import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -163,7 +163,7 @@ class MyHomePage extends StatefulWidget {
 class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   static const _foregroundSyncInterval = Duration(minutes: 1);
 
-  final FileLibraryService _fileLibraryService = FileLibraryService();
+  static const _nativeShareChannel = MethodChannel('recordmytime/native_share');
   final GlobalKey<NoteListScreenState> _notesKey =
       GlobalKey<NoteListScreenState>();
   final GlobalKey<TodoScreenState> _todosKey = GlobalKey<TodoScreenState>();
@@ -192,8 +192,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       }
     });
   }
-
-  StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
 
   @override
   void initState() {
@@ -236,7 +234,9 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     _pageController.dispose();
     _foregroundSyncTimer?.cancel();
     _navigationTimer?.cancel();
-    _shareSubscription?.cancel();
+    if (Platform.isAndroid) {
+      _nativeShareChannel.setMethodCallHandler(null);
+    }
     super.dispose();
   }
 
@@ -247,6 +247,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _startForegroundSync();
       if (Platform.isMacOS) unawaited(PlanReminders.refreshMac());
+      if (Platform.isAndroid) unawaited(_kickNativeOcr());
       unawaited(_refreshCurrentPage(force: false));
     }
   }
@@ -346,65 +347,42 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   void _listenForSharedContent() {
-    if (!Platform.isAndroid && !Platform.isIOS) {
-      return;
-    }
-    _shareSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
-      _handleSharedMedia,
-    );
-    unawaited(
-      ReceiveSharingIntent.instance.getInitialMedia().then((media) {
-        if (media.isNotEmpty) {
-          _handleSharedMedia(media);
-          ReceiveSharingIntent.instance.reset();
-        }
-      }),
-    );
+    if (!Platform.isAndroid) return;
+    _nativeShareChannel.setMethodCallHandler((call) async {
+      if (call.method != 'changed' || !mounted) return;
+      final args = call.arguments as Map?;
+      final id = (args?['id'] as String?) ?? '';
+      final added = (args?['added'] as num?)?.toInt() ?? 0;
+      final failed = (args?['failed'] as num?)?.toInt() ?? 0;
+      if (id.isNotEmpty) FileLibraryService.notifySharedOcrUpdate(id);
+      CloudSyncService.instance.scheduleSync();
+      if (_filesKey.currentState != null) {
+        unawaited(_filesKey.currentState!.refresh());
+      }
+      if (added > 0) {
+        final l = context.l10n;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              failed > 0
+                  ? '${l.addedItemsToFiles(added)} · ${l.ui('失败 $failed 项', '$failed failed')}'
+                  : (added == 1 ? l.addedToFiles : l.addedItemsToFiles(added)),
+            ),
+          ),
+        );
+      }
+    });
+    unawaited(_kickNativeOcr());
   }
 
-  Future<void> _handleSharedMedia(List<SharedMediaFile> media) async {
-    if (media.isEmpty) {
-      return;
-    }
-    var imported = 0;
+  Future<void> _kickNativeOcr() async {
     try {
-      for (final item in media) {
-        if (item.type == SharedMediaType.text ||
-            item.type == SharedMediaType.url) {
-          final text = item.path.trim();
-          if (text.isEmpty) {
-            continue;
-          }
-          await _fileLibraryService.addSharedText(text);
-        } else {
-          await _fileLibraryService.addFile(item.path, mimeType: item.mimeType);
-        }
-        imported++;
-      }
-      await _filesKey.currentState?.refresh();
-      if (!mounted || imported == 0) {
-        return;
-      }
-      _navigateToFilesTab();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.addedItemsToFiles(imported))),
-      );
-    } on FileLibraryException catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.localizeError(error.message))),
-      );
+      await _nativeShareChannel.invokeMethod<void>('kick');
+    } on PlatformException {
+      // Background recovery is best effort when the native bridge is unavailable.
+    } on MissingPluginException {
+      // Non-Android or test environment.
     }
-  }
-
-  void _navigateToFilesTab() {
-    const filesIndex = 4;
-    if (_currentIndex == filesIndex) {
-      return;
-    }
-    _onNavigate(filesIndex);
   }
 
   Future<bool> _addEvent(TimeEvent event) async {

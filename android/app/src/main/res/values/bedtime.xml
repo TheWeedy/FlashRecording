@@ -1,0 +1,19 @@
+<resources>
+    <string name="bedtime_name">Bedtime countdown</string>
+    <string name="bedtime_until">☾  Bedtime · %1$s</string>
+    <string name="bedtime_overtime">⚠  Past bedtime · %1$s</string>
+    <string name="bedtime_reminder_channel">Bedtime reminders</string>
+    <string name="bedtime_reminder_text">%1$d hour(s) until bedtime. Plan your remaining time well!</string>
+    <string name="bedtime_note_channel">Bedtime note</string>
+    <string name="bedtime_note_title">Before-bed plans</string>
+    <string name="bedtime_note_subtitle">Stays pinned until the cutoff time. Tap to edit anytime.</string>
+    <string name="bedtime_note_hint">What do you still plan to do before bed?</string>
+    <string name="bedtime_note_cutoff_label">Pinned until (auto-dismisses at cutoff)</string>
+    <string name="bedtime_today">Today</string>
+    <string name="bedtime_tomorrow">Tomorrow</string>
+    <string name="bedtime_note_turn_off">Turn off</string>
+    <string name="bedtime_note_save">Save &amp; pin</string>
+    <string name="bedtime_note_turned_off">Pinned bedtime note turned off</string>
+    <string name="bedtime_note_saved">Pinned until the cutoff time</string>
+    <string name="bedtime_note_empty">Tap to edit before-bed plans</string>
+</resources>
