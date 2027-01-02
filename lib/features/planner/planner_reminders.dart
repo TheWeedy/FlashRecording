@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
+import '../../utils/notification_preferences.dart';
 import '../../utils/record_day.dart';
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/services.dart';
 import 'planner_entry.dart';
 
@@ -76,7 +76,10 @@ class PlanReminders {
     bool report = false,
     bool daily = false,
   }) async {
-    if (!Platform.isMacOS || daily && _lastDay == RecordDay.today) return;
+    if (defaultTargetPlatform != TargetPlatform.macOS ||
+        daily && _lastDay == RecordDay.today) {
+      return;
+    }
     final job = _tail.then((_) => _replaceMac());
     _tail = job.catchError((Object error) {
       debugPrint('Planner reminders: $error');
@@ -89,7 +92,11 @@ class PlanReminders {
   }
 
   static Future<void> _replaceMac() async {
-    final entries = await PlanStore.load();
+    // Run the normal diff with an empty queue when muted. This also removes
+    // pending planner notifications on launch, resume and after sync.
+    final entries = await ReminderCategory.planner.isEnabled()
+        ? await PlanStore.load()
+        : const <PlanEntry>[];
     final queue = occurrences(
       entries,
       DateTime.now(),
@@ -132,22 +139,22 @@ class PlanReminders {
     'com.pyynb.edu.recordmytime/notification_settings',
   );
   static Future<void> refreshHabitDays() async {
-    if (Platform.isMacOS) {
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
       await refreshMac();
       return;
     }
-    if (!Platform.isAndroid) return;
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     for (final e in await PlanStore.load()) {
       if (e.habit && e.data['reminder'] >= 0) await update(e.id!, e);
     }
   }
 
   static Future<bool?> update(int localId, PlanEntry? entry) async {
-    if (Platform.isMacOS) {
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
       await refreshMac(report: true);
       return true;
     }
-    if (!Platform.isAndroid) return true;
+    if (defaultTargetPlatform != TargetPlatform.android) return true;
     final e = entry;
     final active =
         e != null &&

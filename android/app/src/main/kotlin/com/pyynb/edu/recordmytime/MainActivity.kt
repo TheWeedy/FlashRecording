@@ -102,10 +102,15 @@ class MainActivity : FlutterActivity() {
                             val id = call.argument<String>("id")
                             if (id.isNullOrEmpty()) {
                                 result.error("share_ocr", "Missing item id", null)
-                            } else {
-                                ShareOcrStore.retryItem(applicationContext, id)
+                            } else if (ShareOcrStore.retryItem(applicationContext, id)) {
                                 ShareOcrScheduler.kick(applicationContext)
                                 result.success(null)
+                            } else {
+                                result.error(
+                                    "restore_busy",
+                                    "Restoring data or another import is running. Try again shortly.",
+                                    null,
+                                )
                             }
                         }
                         else -> result.notImplemented()
@@ -145,11 +150,30 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "recordmytime/backup")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "pause" -> result.success(ShareOcrScheduler.enterMaintenance(applicationContext))
+                    "resume" -> {
+                        ShareOcrScheduler.exitMaintenance(applicationContext)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.pyynb.edu.recordmytime/notification_settings",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "refreshNotifications" -> {
+                    try {
+                        NotificationPreferences.refresh(applicationContext, call.arguments as String)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("notifications", e.message, null)
+                    }
+                }
                 "plannerAlarm" -> {
                     try { result.success(PlannerAlarm.update(this, call.argument<Int>("id")!!, call.argument<String>("rule"))) } catch (e: Exception) { result.error("alarm", e.message, null) }
                 }

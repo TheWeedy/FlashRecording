@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'ocr_input_policy.dart';
 import 'ocr_layout.dart';
@@ -14,7 +15,6 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:image/image.dart' as img;
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart' as pdfx;
 import 'package:reader_mode/reader_mode.dart' as reader_mode;
 import 'package:sqflite/sqflite.dart';
@@ -23,9 +23,12 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as syncfusion_pdf;
 import '../../../app_info.dart';
 import '../../../models/file_item.dart';
 import '../../../utils/ai_service.dart';
+import '../../../utils/app_maintenance.dart';
 import '../../../utils/cloud_sync_service.dart';
 import '../../../utils/deleted_record_service.dart';
 import '../../../utils/local_database.dart';
+import '../../../utils/managed_file_cleanup.dart';
+import '../../../utils/managed_file_paths.dart';
 
 enum ImageOcrLanguageMode { chineseEnglish, japaneseEnglish, englishOnly }
 
@@ -58,6 +61,17 @@ class FileLibraryService {
     if (!_sharedOcrUpdates.isClosed) _sharedOcrUpdates.add(id);
   }
 
+  @visibleForTesting
+  static Future<void> Function()? debugOnAddTextBeforeUpsert;
+
+  @visibleForTesting
+  static Future<void> Function()? debugOnBeforeMarkdownPublish;
+
+  @visibleForTesting
+  static Future<void> Function()? debugOnAfterMarkdownPublishCommit;
+
+  static int _markdownFileSequence = 0;
+
   bool get supportsImageOcr => Platform.isAndroid || Platform.isIOS;
 
   Future<List<FileItem>> loadItems({
@@ -75,10 +89,11 @@ class FileLibraryService {
       db,
       rows.map((row) => row['id'] as String),
     );
+    final basePath = await ManagedFilePaths.basePath();
     final all = <FileItem>[];
     for (final row in rows) {
       final itemId = row['id'] as String;
-      final item = _mapItem(row, tagsByItemId[itemId] ?? const []);
+      final item = _mapItem(row, tagsByItemId[itemId] ?? const [], basePath);
       if (tagId != null && !item.tags.any((tag) => tag.id == tagId)) {
         continue;
       }
@@ -111,7 +126,11 @@ class FileLibraryService {
       return null;
     }
     final tagsByItemId = await _loadTagsByItemId(db, [id]);
-    return _mapItem(rows.first, tagsByItemId[id] ?? const []);
+    return _mapItem(
+      rows.first,
+      tagsByItemId[id] ?? const [],
+      await ManagedFilePaths.basePath(),
+    );
   }
 
   Future<List<FileItem>> loadAiTitlePendingItems() async {
@@ -126,57 +145,71 @@ class FileLibraryService {
       db,
       rows.map((row) => row['id'] as String),
     );
+    final basePath = await ManagedFilePaths.basePath();
     return rows.map((row) {
       final itemId = row['id'] as String;
-      return _mapItem(row, tagsByItemId[itemId] ?? const []);
+      return _mapItem(row, tagsByItemId[itemId] ?? const [], basePath);
     }).toList();
   }
 
-  Future<FileTitleBatchResult> generateAiTitlesForPendingFiles() async {
-    final items = await loadAiTitlePendingItems();
-    if (items.isEmpty) {
-      return const FileTitleBatchResult(updatedCount: 0, skippedCount: 0);
-    }
-    final titles = await _requestAiTitles(items);
-    await _applyAiTitles(items, titles);
-    return FileTitleBatchResult(updatedCount: items.length, skippedCount: 0);
+  Future<FileTitleBatchResult> generateAiTitlesForPendingFiles() {
+    return AppMaintenance.guardWrite(() async {
+      final items = await loadAiTitlePendingItems();
+      if (items.isEmpty) {
+        return const FileTitleBatchResult(updatedCount: 0, skippedCount: 0);
+      }
+      final titles = await _requestAiTitles(items);
+      await _applyAiTitles(items, titles);
+      return FileTitleBatchResult(updatedCount: items.length, skippedCount: 0);
+    });
   }
 
-  Future<FileItem> generateAiTitleForItem(FileItem item) async {
-    final titles = await _requestAiTitles([item]);
-    await _applyAiTitles([item], titles);
-    return await findById(item.id) ?? item;
+  Future<FileItem> generateAiTitleForItem(FileItem item) {
+    return AppMaintenance.guardWrite(() async {
+      final titles = await _requestAiTitles([item]);
+      await _applyAiTitles([item], titles);
+      return await findById(item.id) ?? item;
+    });
   }
 
-  Future<FileItem> addText({
-    required String title,
-    required String content,
-  }) async {
-    final now = DateTime.now();
-    final id = _newId();
-    final directory = await _ensureDirectory('text');
-    final file = File(p.join(directory.path, '$id.md'));
-    final normalizedTitle = title.trim().isEmpty
-        ? _firstLine(content, fallback: 'Untitled text')
-        : title.trim();
-    final markdown = '# $normalizedTitle\n\n$content';
-    await file.writeAsString(markdown);
-    final item = FileItem(
-      id: id,
-      title: normalizedTitle,
-      kind: FileItemKind.text,
-      mimeType: 'text/markdown',
-      originalUrl: '',
-      localPath: file.path,
-      markdownPath: file.path,
-      plainTextPreview: _preview(content),
-      sizeBytes: await file.length(),
-      createdAt: now,
-      updatedAt: now,
-      tags: const [],
-    );
-    await _upsertItem(item);
-    return item;
+  Future<FileItem> addText({required String title, required String content}) {
+    return AppMaintenance.guardWrite(() async {
+      final now = DateTime.now();
+      final id = _newId();
+      final directory = await _ensureDirectory('text');
+      final file = File(p.join(directory.path, '$id.md'));
+      final normalizedTitle = title.trim().isEmpty
+          ? _firstLine(content, fallback: 'Untitled text')
+          : title.trim();
+      final markdown = '# $normalizedTitle\n\n$content';
+      try {
+        await file.writeAsString(markdown, flush: true);
+        final item = FileItem(
+          id: id,
+          title: normalizedTitle,
+          kind: FileItemKind.text,
+          mimeType: 'text/markdown',
+          originalUrl: '',
+          localPath: file.path,
+          markdownPath: file.path,
+          plainTextPreview: _preview(content),
+          sizeBytes: await file.length(),
+          createdAt: now,
+          updatedAt: now,
+          tags: const [],
+        );
+        if (debugOnAddTextBeforeUpsert != null) {
+          await debugOnAddTextBeforeUpsert!.call();
+        }
+        await _upsertItem(item);
+        return item;
+      } catch (_) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        rethrow;
+      }
+    });
   }
 
   Future<FileItem> addSharedText(String input) async {
@@ -194,47 +227,91 @@ class FileLibraryService {
     return addText(title: '', content: trimmed);
   }
 
-  Future<FileItem> addWebpage(String inputUrl, {String? titleHint}) async {
-    final sharedWebpage = _parseSharedWebpageText(inputUrl.trim());
-    final url = _normalizeUrl(sharedWebpage?.url ?? inputUrl);
-    final effectiveTitleHint = (titleHint?.trim().isNotEmpty ?? false)
-        ? titleHint!.trim()
-        : sharedWebpage?.title;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
-    try {
-      final html = await _downloadWebpage(client, url);
-      return _saveCapturedWebpage(
-        url: url,
-        captured: await _captureMarkdown(
-          html: html,
-          url: url,
-          titleOverride: effectiveTitleHint,
-        ),
-      );
-    } on SocketException {
-      return _saveCapturedWebpage(
-        url: url,
-        captured: _fallbackWebpageCapture(
-          url: url,
-          titleOverride: effectiveTitleHint,
-          reason: 'Could not reach this webpage.',
-        ),
-      );
-    } on FormatException {
-      throw const FileLibraryException('The URL is not valid.');
-    } on FileLibraryException catch (error) {
-      return _saveCapturedWebpage(
-        url: url,
-        captured: _fallbackWebpageCapture(
-          url: url,
-          titleOverride: effectiveTitleHint,
-          reason: error.message,
-        ),
-      );
-    } finally {
-      client.close(force: true);
+  // Data only: the Android JobService owns the row and publishes the result
+  // atomically. No UI, second insert, plugin registration or sync in this engine.
+  Future<Object> parseDocument(MethodCall call) async {
+    final source = call.arguments as String;
+    switch (call.method) {
+      case 'pdf':
+        return readPdfPages(File(source));
+      case 'web':
+        final uri = Uri.tryParse(source);
+        if (uri == null ||
+            !uri.hasAuthority ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            !{'http', 'https'}.contains(uri.scheme)) {
+          throw const FileLibraryException('The URL is not valid.');
+        }
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 15);
+        try {
+          final html = await _downloadWebpage(
+            client,
+            source,
+          ).timeout(const Duration(seconds: 40));
+          final capture = await _captureMarkdown(html: html, url: source);
+          if (capture.plainText.trim().isEmpty) {
+            throw const FileLibraryException(
+              'No readable text. Try Live Web capture.',
+            );
+          }
+          return {
+            'markdown': capture.markdown,
+            'title': capture.title,
+            'preview': _preview(capture.plainText),
+          };
+        } finally {
+          client.close(force: true);
+        }
+      default:
+        throw MissingPluginException();
     }
+  }
+
+  Future<FileItem> addWebpage(String inputUrl, {String? titleHint}) {
+    return AppMaintenance.guardWrite(() async {
+      final sharedWebpage = _parseSharedWebpageText(inputUrl.trim());
+      final url = _normalizeUrl(sharedWebpage?.url ?? inputUrl);
+      final effectiveTitleHint = (titleHint?.trim().isNotEmpty ?? false)
+          ? titleHint!.trim()
+          : sharedWebpage?.title;
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 20);
+      try {
+        final html = await _downloadWebpage(client, url);
+        return _saveCapturedWebpage(
+          url: url,
+          captured: await _captureMarkdown(
+            html: html,
+            url: url,
+            titleOverride: effectiveTitleHint,
+          ),
+        );
+      } on SocketException {
+        return _saveCapturedWebpage(
+          url: url,
+          captured: _fallbackWebpageCapture(
+            url: url,
+            titleOverride: effectiveTitleHint,
+            reason: 'Could not reach this webpage.',
+          ),
+        );
+      } on FormatException {
+        throw const FileLibraryException('The URL is not valid.');
+      } on FileLibraryException catch (error) {
+        return _saveCapturedWebpage(
+          url: url,
+          captured: _fallbackWebpageCapture(
+            url: url,
+            titleOverride: effectiveTitleHint,
+            reason: error.message,
+          ),
+        );
+      } finally {
+        client.close(force: true);
+      }
+    });
   }
 
   Future<FileItem> addWebpageFromHtml({
@@ -242,48 +319,52 @@ class FileLibraryService {
     required String html,
     required String sourceUrl,
     String? title,
-  }) async {
-    final url = _normalizeUrl(
-      sourceUrl.trim().isNotEmpty ? sourceUrl : inputUrl,
-    );
-    final captured = await _captureMarkdown(
-      html: html,
-      url: url,
-      titleOverride: title,
-      statusOverride: 'background_webview_dom',
-    );
-    if (!_hasEnoughCapturedText(captured)) {
-      throw const FileLibraryException(
-        'The background browser did not expose enough readable text yet.',
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      final url = _normalizeUrl(
+        sourceUrl.trim().isNotEmpty ? sourceUrl : inputUrl,
       );
-    }
-    return _saveCapturedWebpage(url: url, captured: captured);
-  }
-
-  Future<FileItem> refreshWebpageMarkdownFromNetwork(FileItem item) async {
-    if (item.kind != FileItemKind.web || item.originalUrl.isEmpty) {
-      throw const FileLibraryException('This item is not a webpage.');
-    }
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
-    try {
-      final html = await _downloadWebpage(client, item.originalUrl);
       final captured = await _captureMarkdown(
         html: html,
-        url: item.originalUrl,
-        statusOverride: 'network_refresh',
+        url: url,
+        titleOverride: title,
+        statusOverride: 'background_webview_dom',
       );
       if (!_hasEnoughCapturedText(captured)) {
         throw const FileLibraryException(
-          'The refreshed page did not contain enough readable text. Try Live Web capture after the page finishes loading.',
+          'The background browser did not expose enough readable text yet.',
         );
       }
-      return _replaceWebpageMarkdown(item: item, captured: captured);
-    } on SocketException {
-      throw const FileLibraryException('Could not reach this webpage.');
-    } finally {
-      client.close(force: true);
-    }
+      return _saveCapturedWebpage(url: url, captured: captured);
+    });
+  }
+
+  Future<FileItem> refreshWebpageMarkdownFromNetwork(FileItem item) {
+    return AppMaintenance.guardWrite(() async {
+      if (item.kind != FileItemKind.web || item.originalUrl.isEmpty) {
+        throw const FileLibraryException('This item is not a webpage.');
+      }
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 20);
+      try {
+        final html = await _downloadWebpage(client, item.originalUrl);
+        final captured = await _captureMarkdown(
+          html: html,
+          url: item.originalUrl,
+          statusOverride: 'network_refresh',
+        );
+        if (!_hasEnoughCapturedText(captured)) {
+          throw const FileLibraryException(
+            'The refreshed page did not contain enough readable text. Try Live Web capture after the page finishes loading.',
+          );
+        }
+        return _replaceWebpageMarkdown(item: item, captured: captured);
+      } on SocketException {
+        throw const FileLibraryException('Could not reach this webpage.');
+      } finally {
+        client.close(force: true);
+      }
+    });
   }
 
   Future<FileItem> refreshWebpageMarkdown(FileItem item) {
@@ -295,22 +376,24 @@ class FileLibraryService {
     required String html,
     required String sourceUrl,
     String? title,
-  }) async {
-    if (item.kind != FileItemKind.web) {
-      throw const FileLibraryException('This item is not a webpage.');
-    }
-    final captured = await _captureMarkdown(
-      html: html,
-      url: sourceUrl,
-      titleOverride: title,
-      statusOverride: 'live_web_dom',
-    );
-    if (!_hasEnoughCapturedText(captured)) {
-      throw const FileLibraryException(
-        'The live page did not expose enough readable text yet. Wait for the article to finish loading, scroll once if needed, then try again.',
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      if (item.kind != FileItemKind.web) {
+        throw const FileLibraryException('This item is not a webpage.');
+      }
+      final captured = await _captureMarkdown(
+        html: html,
+        url: sourceUrl,
+        titleOverride: title,
+        statusOverride: 'live_web_dom',
       );
-    }
-    return _replaceWebpageMarkdown(item: item, captured: captured);
+      if (!_hasEnoughCapturedText(captured)) {
+        throw const FileLibraryException(
+          'The live page did not expose enough readable text yet. Wait for the article to finish loading, scroll once if needed, then try again.',
+        );
+      }
+      return _replaceWebpageMarkdown(item: item, captured: captured);
+    });
   }
 
   Future<String> _downloadWebpage(HttpClient client, String url) async {
@@ -342,6 +425,12 @@ class FileLibraryService {
         );
         request.headers.set(HttpHeaders.refererHeader, profile.referer);
         final response = await request.close();
+        if (response.headers.contentType?.mimeType == 'application/pdf' ||
+            response.headers.contentType?.primaryType == 'image') {
+          throw const FileLibraryException(
+            'This link points to a file, not an HTML page.',
+          );
+        }
         final html = await response.transform(utf8.decoder).join();
         if (response.statusCode >= 200 && response.statusCode < 300) {
           if (_looksBlockedPage(html)) {
@@ -366,90 +455,108 @@ class FileLibraryService {
     String sourcePath, {
     String? mimeType,
     String? sharedName,
-  }) async {
-    final source = File(sourcePath);
-    if (!await source.exists()) {
-      throw const FileLibraryException('The selected file no longer exists.');
-    }
-    final now = DateTime.now();
-    final id = _newId();
-    final name = sharedName ?? p.basename(sourcePath);
-    var detectedMime =
-        mimeType == null ||
-            mimeType.endsWith('/*') ||
-            mimeType == 'application/octet-stream' ||
-            mimeType.isEmpty
-        ? lookupMimeType(name) ?? mimeType ?? ''
-        : mimeType;
-    if (sharedName != null && !detectedMime.startsWith('image/')) {
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      final source = File(sourcePath);
+      if (!await source.exists()) {
+        throw const FileLibraryException('The selected file no longer exists.');
+      }
+      final now = DateTime.now();
+      final id = _newId();
+      var name = p.basename(sharedName ?? sourcePath);
+      final reported = (mimeType ?? '').split(';').first.trim().toLowerCase();
+      final typeFromName = lookupMimeType(name);
       final header = await source.open();
+      late final String? signature;
       try {
-        // A provider can label an image as an arbitrary binary/file attachment.
-        final sniffed = lookupMimeType('', headerBytes: await header.read(32));
-        if (sniffed != null &&
-            (sniffed.startsWith('image/') || sniffed == 'application/pdf')) {
-          detectedMime = sniffed;
-        }
+        final bytes = await header.read(1024);
+        final sniffed = lookupMimeType('', headerBytes: bytes);
+        signature = String.fromCharCodes(bytes).trimLeft().startsWith('%PDF-')
+            ? 'application/pdf'
+            : sniffed != null && sniffed.startsWith('image/')
+            ? sniffed
+            : null;
       } finally {
         await header.close();
       }
-    }
-    final kind = _kindForMime(detectedMime, name);
-    final ext = p.extension(name);
-    final directory = await _ensureDirectory('files');
-    final safeName = _safeFilename(
-      '${id}_${p.basenameWithoutExtension(name)}$ext',
-    );
-    final copied = await source.copy(p.join(directory.path, safeName));
-    if (kind == FileItemKind.pdf && sharedName == null) {
-      return _addCopiedPdf(
-        id: id,
-        copied: copied,
-        originalName: name,
-        mimeType: detectedMime.isEmpty ? 'application/pdf' : detectedMime,
-        createdAt: now,
-      );
-    }
-    if (kind == FileItemKind.image) {
-      final originalName = name;
-      if (supportsImageOcr && sharedName == null) {
-        return _addCopiedImage(
-          id: id,
-          copied: copied,
-          originalName: originalName,
-          mimeType: detectedMime,
-          createdAt: now,
-        );
+      final detectedMime =
+          signature ??
+          (reported.isEmpty ||
+                  reported.endsWith('/*') ||
+                  reported == 'application/octet-stream' ||
+                  typeFromName == 'application/pdf'
+              ? typeFromName ?? reported
+              : reported);
+      if (signature != null && signature != typeFromName) {
+        final extension = extensionFromMime(signature);
+        if (extension != null) {
+          name = '${p.basenameWithoutExtension(name)}.$extension';
+        }
       }
-      return _addCopiedImageWithoutOcr(
-        id: id,
-        copied: copied,
-        originalName: originalName,
-        mimeType: detectedMime,
-        createdAt: now,
+      final kind = _kindForMime(detectedMime, name);
+      final ext = p.extension(name);
+      final directory = await _ensureDirectory('files');
+      final safeName = _safeFilename(
+        '${id}_${p.basenameWithoutExtension(name)}$ext',
       );
-    }
-    final textContent = kind == FileItemKind.text
-        ? await copied.readAsString().catchError((_) => '')
-        : '';
-    final item = FileItem(
-      id: id,
-      title: name,
-      kind: kind,
-      mimeType: detectedMime,
-      originalUrl: '',
-      localPath: copied.path,
-      markdownPath: kind == FileItemKind.text ? copied.path : '',
-      plainTextPreview: kind == FileItemKind.text
-          ? _preview(textContent)
-          : '${kind.label} file',
-      sizeBytes: await copied.length(),
-      createdAt: now,
-      updatedAt: now,
-      tags: const [],
-    );
-    await _upsertItem(item);
-    return item;
+      final copied = await source.copy(p.join(directory.path, safeName));
+      try {
+        if (kind == FileItemKind.pdf && sharedName == null) {
+          return await _addCopiedPdf(
+            id: id,
+            copied: copied,
+            originalName: name,
+            mimeType: detectedMime.isEmpty ? 'application/pdf' : detectedMime,
+            createdAt: now,
+          );
+        }
+        if (kind == FileItemKind.image) {
+          final originalName = name;
+          if (supportsImageOcr && sharedName == null) {
+            return await _addCopiedImage(
+              id: id,
+              copied: copied,
+              originalName: originalName,
+              mimeType: detectedMime,
+              createdAt: now,
+            );
+          }
+          return await _addCopiedImageWithoutOcr(
+            id: id,
+            copied: copied,
+            originalName: originalName,
+            mimeType: detectedMime,
+            createdAt: now,
+          );
+        }
+        final textContent = kind == FileItemKind.text
+            ? await copied.readAsString().catchError((_) => '')
+            : '';
+        final item = FileItem(
+          id: id,
+          title: name,
+          kind: kind,
+          mimeType: detectedMime,
+          originalUrl: '',
+          localPath: copied.path,
+          markdownPath: kind == FileItemKind.text ? copied.path : '',
+          plainTextPreview: kind == FileItemKind.text
+              ? _preview(textContent)
+              : '${kind.label} file',
+          sizeBytes: await copied.length(),
+          createdAt: now,
+          updatedAt: now,
+          tags: const [],
+        );
+        await _upsertItem(item);
+        return item;
+      } catch (_) {
+        try {
+          if (await copied.exists()) await copied.delete();
+        } catch (_) {}
+        rethrow;
+      }
+    });
   }
 
   Future<FileItem> _addCopiedImage({
@@ -467,23 +574,30 @@ class FileLibraryService {
     final directory = await _ensureDirectory('text');
     final markdownFile = File(p.join(directory.path, '$id.md'));
     final ocrTitle = extracted.suggestedTitle;
-    await markdownFile.writeAsString(extracted.markdown);
-    final item = FileItem(
-      id: id,
-      title: ocrTitle,
-      kind: FileItemKind.image,
-      mimeType: mimeType,
-      originalUrl: '',
-      localPath: copied.path,
-      markdownPath: markdownFile.path,
-      plainTextPreview: _preview(extracted.plainText),
-      sizeBytes: await copied.length(),
-      createdAt: createdAt,
-      updatedAt: createdAt,
-      tags: const [],
-    );
-    await _upsertItem(item);
-    return item;
+    try {
+      await markdownFile.writeAsString(extracted.markdown, flush: true);
+      final item = FileItem(
+        id: id,
+        title: ocrTitle,
+        kind: FileItemKind.image,
+        mimeType: mimeType,
+        originalUrl: '',
+        localPath: copied.path,
+        markdownPath: markdownFile.path,
+        plainTextPreview: _preview(extracted.plainText),
+        sizeBytes: await copied.length(),
+        createdAt: createdAt,
+        updatedAt: createdAt,
+        tags: const [],
+      );
+      await _upsertItem(item);
+      return item;
+    } catch (_) {
+      try {
+        if (await markdownFile.exists()) await markdownFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   Future<FileItem> _addCopiedImageWithoutOcr({
@@ -521,58 +635,77 @@ class FileLibraryService {
     final extracted = await _extractPdfMarkdown(copied, originalName);
     final directory = await _ensureDirectory('text');
     final markdownFile = File(p.join(directory.path, '$id.md'));
-    await markdownFile.writeAsString(extracted.markdown);
-    final item = FileItem(
-      id: id,
-      title: originalName,
-      kind: FileItemKind.pdf,
-      mimeType: mimeType,
-      originalUrl: '',
-      localPath: copied.path,
-      markdownPath: markdownFile.path,
-      plainTextPreview: _preview(extracted.plainText),
-      sizeBytes: await copied.length(),
-      createdAt: createdAt,
-      updatedAt: createdAt,
-      tags: const [],
-    );
-    await _upsertItem(item);
-    return item;
-  }
-
-  Future<void> processSharedFile(String id) async {
-    final item = await findById(id);
-    if (item == null || item.isArchived || item.markdownPath.isNotEmpty) return;
     try {
-      if (item.kind == FileItemKind.image && supportsImageOcr) {
-        await refreshImageOcrMarkdown(item, shared: true);
-      } else if (item.kind == FileItemKind.pdf) {
-        await refreshPdfMarkdown(item, shared: true);
-      } else {
-        return;
-      }
-      _sharedOcrUpdates.add(id);
-    } on Exception {
-      // Keep the original and allow the detail action to retry the same record.
-      // Do not mark an interrupted job as an empty, successful OCR result.
-      final db = await LocalDatabase.instance.database;
-      await db.update(
-        'file_items',
-        {
-          'plain_text_preview': sharedOcrFailure,
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: "id = ? AND COALESCE(markdown_path, '') = ''",
-        whereArgs: [id],
+      await markdownFile.writeAsString(extracted.markdown, flush: true);
+      final item = FileItem(
+        id: id,
+        title: originalName,
+        kind: FileItemKind.pdf,
+        mimeType: mimeType,
+        originalUrl: '',
+        localPath: copied.path,
+        markdownPath: markdownFile.path,
+        plainTextPreview: _preview(extracted.plainText),
+        sizeBytes: await copied.length(),
+        createdAt: createdAt,
+        updatedAt: createdAt,
+        tags: const [],
       );
-      _sharedOcrUpdates.add(id);
-      CloudSyncService.instance.scheduleSync();
+      await _upsertItem(item);
+      return item;
+    } catch (_) {
+      try {
+        if (await markdownFile.exists()) await markdownFile.delete();
+      } catch (_) {}
+      rethrow;
     }
   }
 
+  Future<void> processSharedFile(String id) {
+    return AppMaintenance.guardWrite(() async {
+      final item = await findById(id);
+      if (item == null || item.isArchived || item.markdownPath.isNotEmpty) {
+        return;
+      }
+      try {
+        if (item.kind == FileItemKind.image && supportsImageOcr) {
+          await _refreshImageOcrMarkdownUnsafe(item, shared: true);
+        } else if (item.kind == FileItemKind.pdf) {
+          await _refreshPdfMarkdownUnsafe(item, shared: true);
+        } else {
+          return;
+        }
+        _sharedOcrUpdates.add(id);
+      } on Exception {
+        // Keep the original and allow the detail action to retry the same record.
+        // Do not mark an interrupted job as an empty, successful OCR result.
+        final db = await LocalDatabase.instance.database;
+        await db.update(
+          'file_items',
+          {
+            'plain_text_preview': sharedOcrFailure,
+            'updated_at': DateTime.now().toIso8601String(),
+          },
+          where: "id = ? AND COALESCE(markdown_path, '') = ''",
+          whereArgs: [id],
+        );
+        _sharedOcrUpdates.add(id);
+        CloudSyncService.instance.scheduleSync();
+      }
+    });
+  }
+
+  static const sharedWebFailure =
+      'Webpage capture failed. Retry or open Live Web.';
   static const sharedOcrFailure = 'Background OCR failed. Try updating OCR.';
 
-  Future<FileItem> refreshPdfMarkdown(
+  Future<FileItem> refreshPdfMarkdown(FileItem item, {bool shared = false}) {
+    return AppMaintenance.guardWrite(
+      () => _refreshPdfMarkdownUnsafe(item, shared: shared),
+    );
+  }
+
+  Future<FileItem> _refreshPdfMarkdownUnsafe(
     FileItem item, {
     bool shared = false,
   }) async {
@@ -588,28 +721,23 @@ class FileLibraryService {
       item.title,
       shared: shared,
     );
-    final directory = await _ensureDirectory('text');
-    final markdownPath = item.markdownPath.isNotEmpty
-        ? item.markdownPath
-        : p.join(directory.path, '${item.id}.md');
-    final markdownFile = File(markdownPath);
-    if (!await markdownFile.parent.exists()) {
-      await markdownFile.parent.create(recursive: true);
+    if (extracted.failed ||
+        (!extracted.hasText && item.markdownPath.isNotEmpty)) {
+      throw const FileLibraryException('Could not extract text from this PDF.');
     }
-    await markdownFile.writeAsString(extracted.markdown);
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'file_items',
-      {
-        'markdown_path': markdownFile.path,
-        'plain_text_preview': _preview(extracted.plainText),
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ?',
-      whereArgs: [item.id],
+    final markdownFile = await _writeUniqueMarkdown(
+      itemId: item.id,
+      preferredPath: item.markdownPath,
+      directoryName: 'text',
+      content: extracted.markdown,
     );
-    CloudSyncService.instance.scheduleSync();
-    return await findById(item.id) ?? item;
+    return _publishMarkdownForItem(
+      item: item,
+      newFile: markdownFile,
+      plainTextPreview: _preview(extracted.plainText),
+      sizeBytes: null,
+      updatedAt: DateTime.now().toIso8601String(),
+    );
   }
 
   Future<_ExtractedPdf> _extractPdfMarkdown(
@@ -617,8 +745,14 @@ class FileLibraryService {
     String title, {
     bool shared = false,
   }) async {
-    if (!supportsImageOcr) {
-      return _extractPdfSelectableTextMarkdown(file, title);
+    final pages = await Isolate.run(() => readPdfPages(file));
+    final selectable = _selectableMarkdown(file, title, pages);
+    if (!supportsImageOcr ||
+        pages.isNotEmpty && pages.every((s) => s.isNotEmpty)) {
+      if (shared && selectable.failed) {
+        throw const FileLibraryException(sharedOcrFailure);
+      }
+      return selectable;
     }
 
     final capturedAt = DateTime.now().toIso8601String();
@@ -634,6 +768,12 @@ class FileLibraryService {
         pageNumber <= document.pagesCount;
         pageNumber++
       ) {
+        final text = pages.elementAtOrNull(pageNumber - 1) ?? '';
+        if (text.isNotEmpty) {
+          pageSections.add('## Page $pageNumber\n\n$text');
+          plainTextParts.add(text);
+          continue;
+        }
         pdfx.PdfPage? page;
         File? pageImageFile;
         try {
@@ -646,8 +786,7 @@ class FileLibraryService {
             quality: 95,
           );
           if (rendered == null) {
-            failures.add('page $pageNumber: render returned empty image');
-            continue;
+            throw const FileLibraryException('Render returned empty image');
           }
           pageImageFile = File(
             p.join(
@@ -671,6 +810,9 @@ class FileLibraryService {
           if (pageText.isNotEmpty) plainTextParts.add(pageText);
         } catch (error) {
           failures.add('page $pageNumber: $error');
+          pageSections.add(
+            '## Page $pageNumber\n\nText recognition failed on this page.',
+          );
         } finally {
           await page?.close().catchError((_) {});
           if (pageImageFile != null) {
@@ -680,7 +822,7 @@ class FileLibraryService {
       }
 
       if (shared && plainTextParts.isEmpty) {
-        final fallback = await _extractPdfSelectableTextMarkdown(file, title);
+        final fallback = selectable;
         if (fallback.hasText) return fallback;
         if (failures.isNotEmpty || fallback.failed) {
           throw const FileLibraryException(sharedOcrFailure);
@@ -703,7 +845,7 @@ title: ${_yamlValue(title)}
 source_file: ${_yamlValue(file.path)}
 captured_at: $capturedAt
 page_count: $pageCount
-pdf_capture_mode: page_image_ocr
+pdf_capture_mode: ${selectable.hasText ? 'mixed' : 'page_image_ocr'}
 ocr_status: ${plainTextParts.isEmpty ? 'empty' : 'recognized'}
 scripts: [chinese, latin]
 tags: []
@@ -717,16 +859,17 @@ $body$failureBlock
     } on FileLibraryException {
       rethrow;
     } catch (error) {
-      final fallback = await _extractPdfSelectableTextMarkdown(file, title);
+      final fallback = selectable;
       if (shared && !fallback.hasText) {
         throw const FileLibraryException(sharedOcrFailure);
       }
       return _ExtractedPdf(
+        failed: fallback.failed,
         hasText: fallback.hasText,
         plainText: fallback.plainText,
         markdown: fallback.markdown.replaceFirst(
           'tags: []',
-          'pdf_capture_mode: selectable_text_fallback\npdf_image_ocr_error: ${_yamlValue('$error')}\ntags: []',
+          'pdf_image_ocr_error: ${_yamlValue('$error')}\ntags: []',
         ),
       );
     } finally {
@@ -734,69 +877,89 @@ $body$failureBlock
     }
   }
 
-  Future<_ExtractedPdf> _extractPdfSelectableTextMarkdown(
-    File file,
-    String title,
-  ) => Isolate.run(() => _readPdf(file, title));
-
-  static Future<_ExtractedPdf> _readPdf(File file, String title) async {
-    final capturedAt = DateTime.now().toIso8601String();
+  /// A position is retained for every page, including scans. Page indices in
+  /// Syncfusion start at zero; pdfx and the user-facing headings start at one.
+  static Future<List<String>> readPdfPages(File file) async {
+    syncfusion_pdf.PdfDocument? document;
     try {
-      final bytes = await file.readAsBytes();
-      final document = syncfusion_pdf.PdfDocument(inputBytes: bytes);
-      final pageCount = document.pages.count;
-      final text = syncfusion_pdf.PdfTextExtractor(
-        document,
-      ).extractText(layoutText: true);
-      document.dispose();
-      final normalized = text.trim();
-      final body = normalized.isEmpty
-          ? 'No selectable text was found in this PDF.'
-          : normalized;
-      return _ExtractedPdf(
-        hasText: normalized.isNotEmpty,
-        plainText: body,
-        markdown:
-            '''
----
-title: ${_yamlValue(title)}
-source_file: ${_yamlValue(file.path)}
-captured_at: $capturedAt
-page_count: $pageCount
-pdf_capture_mode: selectable_text_fallback
-tags: []
----
-
-# $title
-
-$body
-''',
+      document = syncfusion_pdf.PdfDocument(
+        inputBytes: await file.readAsBytes(),
       );
-    } catch (error) {
-      final body = 'Could not extract text from this PDF: $error';
-      return _ExtractedPdf(
-        failed: true,
-        plainText: body,
-        markdown:
-            '''
----
-title: ${_yamlValue(title)}
-source_file: ${_yamlValue(file.path)}
-captured_at: $capturedAt
-page_count: unknown
-pdf_capture_mode: failed
-tags: []
----
-
-# $title
-
-$body
-''',
-      );
+      final extractor = syncfusion_pdf.PdfTextExtractor(document);
+      return List.generate(document.pages.count, (index) {
+        try {
+          final text = extractor
+              .extractText(
+                startPageIndex: index,
+                endPageIndex: index,
+                layoutText: true,
+              )
+              .replaceAll('\u0000', '')
+              .trim();
+          return RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(text)
+              ? text
+              : '';
+        } catch (_) {
+          return '';
+        }
+      });
+    } catch (_) {
+      return const [];
+    } finally {
+      document?.dispose();
     }
   }
 
+  _ExtractedPdf _selectableMarkdown(
+    File file,
+    String title,
+    List<String> pages,
+  ) {
+    final text = pages.where((s) => s.isNotEmpty).join('\n\n');
+    final body = pages.isEmpty
+        ? 'Could not extract text from this PDF.'
+        : [
+            for (final (index, value) in pages.indexed)
+              '## Page ${index + 1}\n\n${value.isEmpty ? 'No selectable text was found on this page.' : value}',
+          ].join('\n\n');
+    return _ExtractedPdf(
+      failed: pages.isEmpty,
+      hasText: text.isNotEmpty,
+      plainText: text.isEmpty ? body : text,
+      markdown:
+          '''---
+title: ${_yamlValue(title)}
+source_file: ${_yamlValue(file.path)}
+captured_at: ${DateTime.now().toIso8601String()}
+page_count: ${pages.isEmpty ? 'unknown' : pages.length}
+pdf_capture_mode: ${pages.isEmpty ? 'failed' : 'selectable_text'}
+tags: []
+---
+
+# $title
+
+$body
+''',
+    );
+  }
+
   Future<FileItem> refreshImageOcrMarkdown(
+    FileItem item, {
+    bool shared = false,
+    OcrReview? review,
+    ImageOcrLanguageMode languageMode = ImageOcrLanguageMode.chineseEnglish,
+  }) {
+    return AppMaintenance.guardWrite(
+      () => _refreshImageOcrMarkdownUnsafe(
+        item,
+        shared: shared,
+        review: review,
+        languageMode: languageMode,
+      ),
+    );
+  }
+
+  Future<FileItem> _refreshImageOcrMarkdownUnsafe(
     FileItem item, {
     bool shared = false,
     OcrReview? review,
@@ -822,35 +985,20 @@ $body
       preserveTitle: item.aiTitleGeneratedAt != null,
       languageMode: languageMode,
     );
-    final directory = await _ensureDirectory('text');
-    final markdownPath = item.markdownPath.isNotEmpty
-        ? item.markdownPath
-        : p.join(directory.path, '${item.id}.md');
-    final markdownFile = File(markdownPath);
-    if (!await markdownFile.parent.exists()) {
-      await markdownFile.parent.create(recursive: true);
-    }
-    final ocrTitle = extracted.suggestedTitle;
-    await markdownFile.writeAsString(extracted.markdown);
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'file_items',
-      {
-        'markdown_path': markdownFile.path,
-        'plain_text_preview': _preview(extracted.plainText),
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ?',
-      whereArgs: [item.id],
+    final markdownFile = await _writeUniqueMarkdown(
+      itemId: item.id,
+      preferredPath: item.markdownPath,
+      directoryName: 'text',
+      content: extracted.markdown,
     );
-    await db.update(
-      'file_items',
-      {'title': ocrTitle},
-      where: 'id = ? AND title = ? AND ai_title_generated_at IS NULL',
-      whereArgs: [item.id, item.title],
+    return _publishMarkdownForItem(
+      item: item,
+      newFile: markdownFile,
+      plainTextPreview: _preview(extracted.plainText),
+      sizeBytes: null,
+      updatedAt: DateTime.now().toIso8601String(),
+      conditionalTitle: extracted.suggestedTitle,
     );
-    CloudSyncService.instance.scheduleSync();
-    return await findById(item.id) ?? item;
   }
 
   Future<_ExtractedOcr> _extractImageOcrMarkdown(
@@ -1094,140 +1242,172 @@ ${parts.isEmpty ? body : ocrMarkdownBody(parts, heading)}$failureBlock
     );
   }
 
-  Future<void> renameItem({required String id, required String title}) async {
-    final normalized = title.trim();
-    if (normalized.isEmpty) {
-      throw const FileLibraryException('File name cannot be empty.');
-    }
-    final db = await LocalDatabase.instance.database;
-    final now = DateTime.now().toIso8601String();
-    await db.update(
-      'file_items',
-      {'title': normalized, 'updated_at': now, 'ai_title_generated_at': now},
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> renameTag({required String id, required String name}) async {
-    final normalized = name.trim();
-    if (normalized.isEmpty) {
-      throw const FileLibraryException('Tag name cannot be empty.');
-    }
-    final db = await LocalDatabase.instance.database;
-    final existing = await db.query(
-      'file_tags',
-      where: 'LOWER(name) = LOWER(?) AND id <> ?',
-      whereArgs: [normalized, id],
-      limit: 1,
-    );
-    if (existing.isNotEmpty) {
-      throw const FileLibraryException('A tag with this name already exists.');
-    }
-    final now = DateTime.now().toIso8601String();
-    await db.update(
-      'file_tags',
-      {'name': normalized, 'updated_at': now},
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    await _touchItemsWithTag(db, id, now);
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> deleteTag(String id) async {
-    final db = await LocalDatabase.instance.database;
-    final now = DateTime.now().toIso8601String();
-    await db.transaction((txn) async {
-      await _touchItemsWithTag(txn, id, now);
-      await txn.delete('file_item_tags', where: 'tag_id = ?', whereArgs: [id]);
-      await txn.delete('file_tags', where: 'id = ?', whereArgs: [id]);
-      await _deletedRecordService.recordDeletion(
-        entityType: DeletedRecordService.entityFileTag,
-        entityId: id,
-        executor: txn,
-      );
-    });
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> archiveItems(Iterable<String> ids) async {
-    if (ids.isEmpty) {
-      return;
-    }
-    final db = await LocalDatabase.instance.database;
-    final placeholders = List.filled(ids.length, '?').join(',');
-    await db.update(
-      'file_items',
-      {
-        'archived_at': DateTime.now().toIso8601String(),
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id IN ($placeholders)',
-      whereArgs: ids.toList(),
-    );
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> restoreItems(Iterable<String> ids) async {
-    if (ids.isEmpty) {
-      return;
-    }
-    final db = await LocalDatabase.instance.database;
-    final placeholders = List.filled(ids.length, '?').join(',');
-    await db.update(
-      'file_items',
-      {'archived_at': null, 'updated_at': DateTime.now().toIso8601String()},
-      where: 'id IN ($placeholders)',
-      whereArgs: ids.toList(),
-    );
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> deleteItems(Iterable<String> ids) async {
-    if (ids.isEmpty) {
-      return;
-    }
-    final idList = ids.toList();
-    final db = await LocalDatabase.instance.database;
-    final items = <FileItem>[];
-    for (final id in idList) {
-      final item = await findById(id);
-      if (item != null) {
-        items.add(item);
+  Future<void> renameItem({required String id, required String title}) {
+    return AppMaintenance.guardWrite(() async {
+      final normalized = title.trim();
+      if (normalized.isEmpty) {
+        throw const FileLibraryException('File name cannot be empty.');
       }
-    }
-    final placeholders = List.filled(idList.length, '?').join(',');
-    await db.transaction((txn) async {
-      await txn.delete(
-        'file_item_tags',
-        where: 'file_item_id IN ($placeholders)',
-        whereArgs: idList,
-      );
-      await txn.delete(
+      final db = await LocalDatabase.instance.database;
+      final now = DateTime.now().toIso8601String();
+      await db.update(
         'file_items',
-        where: 'id IN ($placeholders)',
-        whereArgs: idList,
+        {'title': normalized, 'updated_at': now, 'ai_title_generated_at': now},
+        where: 'id = ?',
+        whereArgs: [id],
       );
-      for (final id in idList) {
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<void> renameTag({required String id, required String name}) {
+    return AppMaintenance.guardWrite(() async {
+      final normalized = name.trim();
+      if (normalized.isEmpty) {
+        throw const FileLibraryException('Tag name cannot be empty.');
+      }
+      final db = await LocalDatabase.instance.database;
+      final existing = await db.query(
+        'file_tags',
+        where: 'LOWER(name) = LOWER(?) AND id <> ?',
+        whereArgs: [normalized, id],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        throw const FileLibraryException(
+          'A tag with this name already exists.',
+        );
+      }
+      final now = DateTime.now().toIso8601String();
+      await db.update(
+        'file_tags',
+        {'name': normalized, 'updated_at': now},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      await _touchItemsWithTag(db, id, now);
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<void> deleteTag(String id) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      final now = DateTime.now().toIso8601String();
+      await db.transaction((txn) async {
+        await _touchItemsWithTag(txn, id, now);
+        await txn.delete(
+          'file_item_tags',
+          where: 'tag_id = ?',
+          whereArgs: [id],
+        );
+        await txn.delete('file_tags', where: 'id = ?', whereArgs: [id]);
         await _deletedRecordService.recordDeletion(
-          entityType: DeletedRecordService.entityFileItem,
+          entityType: DeletedRecordService.entityFileTag,
           entityId: id,
           executor: txn,
         );
-      }
+      });
+      CloudSyncService.instance.scheduleSync();
     });
-    for (final item in items) {
-      await _deleteIfExists(item.localPath);
-      if (item.markdownPath != item.localPath) {
-        await _deleteIfExists(item.markdownPath);
-      }
-    }
-    CloudSyncService.instance.scheduleSync();
   }
 
-  Future<FileTag> ensureTag(String name) async {
+  Future<void> archiveItems(Iterable<String> ids) {
+    return AppMaintenance.guardWrite(() async {
+      if (ids.isEmpty) {
+        return;
+      }
+      final db = await LocalDatabase.instance.database;
+      final placeholders = List.filled(ids.length, '?').join(',');
+      await db.update(
+        'file_items',
+        {
+          'archived_at': DateTime.now().toIso8601String(),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id IN ($placeholders)',
+        whereArgs: ids.toList(),
+      );
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<void> restoreItems(Iterable<String> ids) {
+    return AppMaintenance.guardWrite(() async {
+      if (ids.isEmpty) {
+        return;
+      }
+      final db = await LocalDatabase.instance.database;
+      final placeholders = List.filled(ids.length, '?').join(',');
+      await db.update(
+        'file_items',
+        {'archived_at': null, 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id IN ($placeholders)',
+        whereArgs: ids.toList(),
+      );
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<void> deleteItems(Iterable<String> ids) {
+    return AppMaintenance.guardWrite(() async {
+      if (ids.isEmpty) {
+        return;
+      }
+      final idList = ids.toSet().toList(growable: false);
+      final db = await LocalDatabase.instance.database;
+      final placeholders = List.filled(idList.length, '?').join(',');
+      await db.transaction((txn) async {
+        final rows = await txn.query(
+          'file_items',
+          columns: ['local_path', 'markdown_path'],
+          where: 'id IN ($placeholders)',
+          whereArgs: idList,
+        );
+        final paths = <String>[];
+        for (final row in rows) {
+          final local = '${row['local_path'] ?? ''}';
+          final markdown = '${row['markdown_path'] ?? ''}';
+          if (local.isNotEmpty) paths.add(local);
+          if (markdown.isNotEmpty && markdown != local) paths.add(markdown);
+        }
+        await txn.delete(
+          'file_item_tags',
+          where: 'file_item_id IN ($placeholders)',
+          whereArgs: idList,
+        );
+        await txn.delete(
+          'file_items',
+          where: 'id IN ($placeholders)',
+          whereArgs: idList,
+        );
+        for (final id in idList) {
+          await _deletedRecordService.recordDeletion(
+            entityType: DeletedRecordService.entityFileItem,
+            entityId: id,
+            executor: txn,
+          );
+        }
+        await ManagedFileCleanup.enqueue(
+          txn,
+          paths,
+          timestamp: DateTime.now().toUtc().toIso8601String(),
+        );
+      });
+      CloudSyncService.instance.scheduleSync();
+      try {
+        await ManagedFileCleanup.drainUnsafe();
+      } catch (_) {
+        // Queue entries remain for startup/export retry; deletion is committed.
+      }
+    });
+  }
+
+  Future<FileTag> ensureTag(String name) {
+    return AppMaintenance.guardWrite(() => _ensureTagUnsafe(name));
+  }
+
+  Future<FileTag> _ensureTagUnsafe(String name) async {
     final normalized = name.trim();
     if (normalized.isEmpty) {
       throw const FileLibraryException('Tag name cannot be empty.');
@@ -1266,102 +1446,110 @@ ${parts.isEmpty ? body : ocrMarkdownBody(parts, heading)}$failureBlock
     return tag;
   }
 
-  Future<void> reorderTags(List<String> orderedIds) async {
-    final db = await LocalDatabase.instance.database;
-    final now = DateTime.now().toIso8601String();
-    final batch = db.batch();
-    for (var index = 0; index < orderedIds.length; index++) {
-      batch.update(
-        'file_tags',
-        {'sort_order': index, 'updated_at': now},
-        where: 'id = ?',
-        whereArgs: [orderedIds[index]],
-      );
-    }
-    await batch.commit(noResult: true);
-    CloudSyncService.instance.scheduleSync();
+  Future<void> reorderTags(List<String> orderedIds) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      final now = DateTime.now().toIso8601String();
+      final batch = db.batch();
+      for (var index = 0; index < orderedIds.length; index++) {
+        batch.update(
+          'file_tags',
+          {'sort_order': index, 'updated_at': now},
+          where: 'id = ?',
+          whereArgs: [orderedIds[index]],
+        );
+      }
+      await batch.commit(noResult: true);
+      CloudSyncService.instance.scheduleSync();
+    });
   }
 
   Future<void> addTagToItems({
     required Iterable<String> itemIds,
     required String tagName,
-  }) async {
-    final tag = await ensureTag(tagName);
-    final db = await LocalDatabase.instance.database;
-    final batch = db.batch();
-    for (final itemId in itemIds) {
-      batch.insert('file_item_tags', {
-        'file_item_id': itemId,
-        'tag_id': tag.id,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      batch.update(
-        'file_items',
-        {'updated_at': DateTime.now().toIso8601String()},
-        where: 'id = ?',
-        whereArgs: [itemId],
-      );
-    }
-    await batch.commit(noResult: true);
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> setTagsForItem({
-    required String itemId,
-    required Iterable<String> tagIds,
-  }) async {
-    final db = await LocalDatabase.instance.database;
-    final batch = db.batch();
-    final now = DateTime.now().toIso8601String();
-    batch.delete(
-      'file_item_tags',
-      where: 'file_item_id = ?',
-      whereArgs: [itemId],
-    );
-    for (final tagId in tagIds) {
-      batch.insert('file_item_tags', {
-        'file_item_id': itemId,
-        'tag_id': tagId,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-    batch.update(
-      'file_items',
-      {'updated_at': now},
-      where: 'id = ?',
-      whereArgs: [itemId],
-    );
-    await batch.commit(noResult: true);
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> removeTagFromItems({
-    required Iterable<String> itemIds,
-    required String tagId,
-  }) async {
-    if (itemIds.isEmpty) {
-      return;
-    }
-    final db = await LocalDatabase.instance.database;
-    final placeholders = List.filled(itemIds.length, '?').join(',');
-    final ids = itemIds.toList();
-    final now = DateTime.now().toIso8601String();
-    await db.transaction((txn) async {
-      await txn.delete(
-        'file_item_tags',
-        where: 'tag_id = ? AND file_item_id IN ($placeholders)',
-        whereArgs: [tagId, ...ids],
-      );
-      final batch = txn.batch();
-      for (final itemId in ids) {
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      final tag = await _ensureTagUnsafe(tagName);
+      final db = await LocalDatabase.instance.database;
+      final batch = db.batch();
+      for (final itemId in itemIds) {
+        batch.insert('file_item_tags', {
+          'file_item_id': itemId,
+          'tag_id': tag.id,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         batch.update(
           'file_items',
-          {'updated_at': now},
+          {'updated_at': DateTime.now().toIso8601String()},
           where: 'id = ?',
           whereArgs: [itemId],
         );
       }
       await batch.commit(noResult: true);
+      CloudSyncService.instance.scheduleSync();
     });
-    CloudSyncService.instance.scheduleSync();
+  }
+
+  Future<void> setTagsForItem({
+    required String itemId,
+    required Iterable<String> tagIds,
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      final batch = db.batch();
+      final now = DateTime.now().toIso8601String();
+      batch.delete(
+        'file_item_tags',
+        where: 'file_item_id = ?',
+        whereArgs: [itemId],
+      );
+      for (final tagId in tagIds) {
+        batch.insert('file_item_tags', {
+          'file_item_id': itemId,
+          'tag_id': tagId,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      batch.update(
+        'file_items',
+        {'updated_at': now},
+        where: 'id = ?',
+        whereArgs: [itemId],
+      );
+      await batch.commit(noResult: true);
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<void> removeTagFromItems({
+    required Iterable<String> itemIds,
+    required String tagId,
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      if (itemIds.isEmpty) {
+        return;
+      }
+      final db = await LocalDatabase.instance.database;
+      final placeholders = List.filled(itemIds.length, '?').join(',');
+      final ids = itemIds.toList();
+      final now = DateTime.now().toIso8601String();
+      await db.transaction((txn) async {
+        await txn.delete(
+          'file_item_tags',
+          where: 'tag_id = ? AND file_item_id IN ($placeholders)',
+          whereArgs: [tagId, ...ids],
+        );
+        final batch = txn.batch();
+        for (final itemId in ids) {
+          batch.update(
+            'file_items',
+            {'updated_at': now},
+            where: 'id = ?',
+            whereArgs: [itemId],
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+      CloudSyncService.instance.scheduleSync();
+    });
   }
 
   Future<_CapturedWebpage> _captureMarkdown({
@@ -1437,53 +1625,50 @@ $markdownBody
     final id = _newId();
     final directory = await _ensureDirectory('web_markdown');
     final file = File(p.join(directory.path, '$id.md'));
-    await file.writeAsString(captured.markdown);
-    final now = DateTime.now();
-    final item = FileItem(
-      id: id,
-      title: captured.title,
-      kind: FileItemKind.web,
-      mimeType: 'text/markdown',
-      originalUrl: url,
-      localPath: '',
-      markdownPath: file.path,
-      plainTextPreview: _preview(captured.plainText),
-      sizeBytes: await file.length(),
-      createdAt: now,
-      updatedAt: now,
-      tags: const [],
-    );
-    await _upsertItem(item);
-    return item;
+    try {
+      await file.writeAsString(captured.markdown, flush: true);
+      final now = DateTime.now();
+      final item = FileItem(
+        id: id,
+        title: captured.title,
+        kind: FileItemKind.web,
+        mimeType: 'text/markdown',
+        originalUrl: url,
+        localPath: '',
+        markdownPath: file.path,
+        plainTextPreview: _preview(captured.plainText),
+        sizeBytes: await file.length(),
+        createdAt: now,
+        updatedAt: now,
+        tags: const [],
+      );
+      await _upsertItem(item);
+      return item;
+    } catch (_) {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   Future<FileItem> _replaceWebpageMarkdown({
     required FileItem item,
     required _CapturedWebpage captured,
   }) async {
-    final directory = await _ensureDirectory('web_markdown');
-    final markdownPath = item.markdownPath.isNotEmpty
-        ? item.markdownPath
-        : p.join(directory.path, '${item.id}.md');
-    final file = File(markdownPath);
-    if (!await file.parent.exists()) {
-      await file.parent.create(recursive: true);
-    }
-    await file.writeAsString(captured.markdown);
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'file_items',
-      {
-        'markdown_path': file.path,
-        'plain_text_preview': _preview(captured.plainText),
-        'size_bytes': await file.length(),
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ?',
-      whereArgs: [item.id],
+    final file = await _writeUniqueMarkdown(
+      itemId: item.id,
+      preferredPath: item.markdownPath,
+      directoryName: 'web_markdown',
+      content: captured.markdown,
     );
-    CloudSyncService.instance.scheduleSync();
-    return await findById(item.id) ?? item;
+    return _publishMarkdownForItem(
+      item: item,
+      newFile: file,
+      plainTextPreview: _preview(captured.plainText),
+      sizeBytes: await file.length(),
+      updatedAt: DateTime.now().toIso8601String(),
+    );
   }
 
   _CapturedWebpage _fallbackWebpageCapture({
@@ -1546,7 +1731,11 @@ $body
     return tagsByItemId;
   }
 
-  FileItem _mapItem(Map<String, Object?> row, List<FileTag> tags) {
+  FileItem _mapItem(
+    Map<String, Object?> row,
+    List<FileTag> tags,
+    String basePath,
+  ) {
     return FileItem(
       id: row['id'] as String,
       title: row['title'] as String,
@@ -1556,8 +1745,14 @@ $body
       ),
       mimeType: row['mime_type'] as String? ?? '',
       originalUrl: row['original_url'] as String? ?? '',
-      localPath: row['local_path'] as String? ?? '',
-      markdownPath: row['markdown_path'] as String? ?? '',
+      localPath: ManagedFilePaths.resolve(
+        row['local_path'] as String? ?? '',
+        basePath,
+      ),
+      markdownPath: ManagedFilePaths.resolve(
+        row['markdown_path'] as String? ?? '',
+        basePath,
+      ),
       plainTextPreview: row['plain_text_preview'] as String? ?? '',
       sizeBytes: _asInt(row['size_bytes']),
       createdAt: DateTime.parse(row['created_at'] as String),
@@ -1581,27 +1776,215 @@ $body
     );
   }
 
+  Future<File> _writeUniqueMarkdown({
+    required String itemId,
+    required String preferredPath,
+    required String directoryName,
+    required String content,
+  }) async {
+    final basePath = await ManagedFilePaths.basePath();
+    final root = p.normalize(
+      p.join(basePath, ManagedFilePaths.knowledgeDirName),
+    );
+    String? directoryPath;
+    if (preferredPath.trim().isNotEmpty) {
+      final absolute = ManagedFilePaths.resolve(preferredPath.trim(), basePath);
+      final candidate = p.dirname(absolute);
+      if (p.isWithin(root, p.normalize(absolute)) &&
+          await ManagedFilePaths.isControlledKnowledgeDirectory(
+            candidate,
+            basePath,
+          )) {
+        directoryPath = candidate;
+      }
+    }
+    directoryPath ??= (await _ensureDirectory(directoryName)).path;
+    final directory = Directory(directoryPath);
+    if (!await directory.exists()) {
+      await directory.create(recursive: true);
+    }
+    if (!await ManagedFilePaths.isControlledKnowledgeDirectory(
+      directory.path,
+      basePath,
+    )) {
+      throw const FileLibraryException('The markdown directory is not safe.');
+    }
+    late File file;
+    while (true) {
+      final unique =
+          '${DateTime.now().microsecondsSinceEpoch}-${_markdownFileSequence++}';
+      file = File(p.join(directory.path, '$itemId-$unique.md'));
+      if (!await file.exists()) break;
+    }
+    await file.writeAsString(content, flush: true);
+    return file;
+  }
+
+  Future<FileItem> _publishMarkdownForItem({
+    required FileItem item,
+    required File newFile,
+    required String plainTextPreview,
+    required int? sizeBytes,
+    required String updatedAt,
+    String? conditionalTitle,
+  }) async {
+    String? basePath;
+    String? storedNew;
+    var transactionBodyCompleted = false;
+    var committed = false;
+    try {
+      basePath = await ManagedFilePaths.basePath();
+      storedNew = ManagedFilePaths.encode(newFile.path, basePath);
+      final hook = debugOnBeforeMarkdownPublish;
+      if (hook != null) await hook();
+      final db = await LocalDatabase.instance.database;
+      await db.transaction((txn) async {
+        final rows = await txn.query(
+          'file_items',
+          columns: ['local_path', 'markdown_path', 'title'],
+          where: 'id = ?',
+          whereArgs: [item.id],
+          limit: 1,
+        );
+        if (rows.isEmpty) {
+          throw const FileLibraryException('This item no longer exists.');
+        }
+        final currentLocal = '${rows.first['local_path'] ?? ''}'.trim();
+        final currentMarkdown = '${rows.first['markdown_path'] ?? ''}'.trim();
+        final currentTitle = '${rows.first['title'] ?? ''}';
+        final values = <String, Object?>{
+          'markdown_path': storedNew,
+          'plain_text_preview': plainTextPreview,
+          'size_bytes': ?sizeBytes,
+          'updated_at': updatedAt,
+        };
+        // Text rows may share local_path and markdown_path; switch both so
+        // cleanup of the old path cannot delete a still-referenced local_path.
+        if (currentLocal.isNotEmpty && currentLocal == currentMarkdown) {
+          values['local_path'] = storedNew;
+        }
+        final changed = await txn.update(
+          'file_items',
+          values,
+          where: 'id = ?',
+          whereArgs: [item.id],
+        );
+        if (changed != 1) {
+          throw const FileLibraryException('This item no longer exists.');
+        }
+        if (conditionalTitle != null) {
+          await txn.update(
+            'file_items',
+            {'title': conditionalTitle},
+            where: 'id = ? AND title = ? AND ai_title_generated_at IS NULL',
+            whereArgs: [item.id, currentTitle],
+          );
+        }
+        final toCleanup = <String>{
+          if (currentMarkdown.isNotEmpty && currentMarkdown != storedNew)
+            currentMarkdown,
+        };
+        if (toCleanup.isNotEmpty) {
+          await ManagedFileCleanup.enqueue(txn, toCleanup, timestamp: updatedAt);
+        }
+        transactionBodyCompleted = true;
+      });
+      committed = true;
+      final afterCommitHook = debugOnAfterMarkdownPublishCommit;
+      if (afterCommitHook != null) await afterCommitHook();
+    } catch (_) {
+      // A completed transaction body that throws during commit has an unknown
+      // outcome; preserve the file. Only failures before completion can be
+      // cleaned, and only after confirming ownership and no references.
+      if (!committed && !transactionBodyCompleted) {
+        await _cleanupUnpublishedMarkdown(
+          newFile,
+          basePath: basePath,
+          storedNew: storedNew,
+        );
+      } else if (transactionBodyCompleted && !committed) {
+        // A real COMMIT failure leaves sqflite's transaction lock pending.
+        // Preserve the file and reset the connection so later work can reopen.
+        try {
+          await LocalDatabase.instance.close();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+    CloudSyncService.instance.scheduleSync();
+    try {
+      await ManagedFileCleanup.drainUnsafe();
+    } catch (_) {
+      // Leave cleanup queued for retry; the publish transaction committed.
+    }
+    return await findById(item.id) ?? item;
+  }
+
+  Future<void> _cleanupUnpublishedMarkdown(
+    File newFile, {
+    String? basePath,
+    String? storedNew,
+  }) async {
+    try {
+      final resolvedBase = basePath ?? await ManagedFilePaths.basePath();
+      final targetStored =
+          storedNew ?? ManagedFilePaths.encode(newFile.path, resolvedBase);
+      if (!ManagedFilePaths.isSafeKnowledgeRelative(targetStored) ||
+          !ManagedFilePaths.referencesManagedPath(
+            newFile.path,
+            targetStored,
+          ) ||
+          !await ManagedFilePaths.isControlledKnowledgeFile(
+            newFile.path,
+            resolvedBase,
+          )) {
+        return;
+      }
+      final db = await LocalDatabase.instance.database;
+      if (await ManagedFileCleanup.hasReferences(
+        db,
+        targetStored,
+        includeQueue: true,
+      )) {
+        return;
+      }
+      if (!await ManagedFilePaths.isControlledKnowledgeFile(
+        newFile.path,
+        resolvedBase,
+      )) {
+        return;
+      }
+      await newFile.delete();
+    } catch (_) {
+      // Keep the file when ownership, path or reference state is unknown.
+    }
+  }
+
   Future<void> _upsertItem(FileItem item) async {
     final db = await LocalDatabase.instance.database;
-    await db.insert('file_items', {
-      'id': item.id,
-      'title': item.title,
-      'kind': item.kind.name,
-      'mime_type': item.mimeType,
-      'original_url': item.originalUrl,
-      'local_path': item.localPath,
-      'markdown_path': item.markdownPath,
-      'plain_text_preview': item.plainTextPreview,
-      'size_bytes': item.sizeBytes,
-      'created_at': item.createdAt.toIso8601String(),
-      'updated_at': item.updatedAt.toIso8601String(),
-      'ai_title_generated_at': item.aiTitleGeneratedAt?.toIso8601String(),
-      'archived_at': item.archivedAt?.toIso8601String(),
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await _deletedRecordService.clearDeletion(
-      entityType: DeletedRecordService.entityFileItem,
-      entityId: item.id,
-    );
+    final basePath = await ManagedFilePaths.basePath();
+    await db.transaction((txn) async {
+      await txn.insert('file_items', {
+        'id': item.id,
+        'title': item.title,
+        'kind': item.kind.name,
+        'mime_type': item.mimeType,
+        'original_url': item.originalUrl,
+        'local_path': ManagedFilePaths.encode(item.localPath, basePath),
+        'markdown_path': ManagedFilePaths.encode(item.markdownPath, basePath),
+        'plain_text_preview': item.plainTextPreview,
+        'size_bytes': item.sizeBytes,
+        'created_at': item.createdAt.toIso8601String(),
+        'updated_at': item.updatedAt.toIso8601String(),
+        'ai_title_generated_at': item.aiTitleGeneratedAt?.toIso8601String(),
+        'archived_at': item.archivedAt?.toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await _deletedRecordService.clearDeletion(
+        entityType: DeletedRecordService.entityFileItem,
+        entityId: item.id,
+        executor: txn,
+      );
+    });
     CloudSyncService.instance.scheduleSync();
   }
 
@@ -1642,10 +2025,23 @@ $body
   }
 
   Future<Directory> _ensureDirectory(String child) async {
-    final base = await getApplicationSupportDirectory();
-    final directory = Directory(p.join(base.path, 'knowledge', child));
+    final basePath = await ManagedFilePaths.basePath();
+    final root = Directory(
+      p.join(basePath, ManagedFilePaths.knowledgeDirName),
+    );
+    if (await root.exists() &&
+        !await ManagedFilePaths.isControlledKnowledgeRoot(basePath)) {
+      throw const FileLibraryException('The file library directory is not safe.');
+    }
+    final directory = Directory(p.join(root.path, child));
     if (!await directory.exists()) {
       await directory.create(recursive: true);
+    }
+    if (!await ManagedFilePaths.isControlledKnowledgeDirectory(
+      directory.path,
+      basePath,
+    )) {
+      throw const FileLibraryException('The file library directory is not safe.');
     }
     return directory;
   }
@@ -1681,7 +2077,8 @@ $body
     if (trimmed.isEmpty) {
       throw const FileLibraryException('Enter a webpage URL first.');
     }
-    final candidate = trimmed.startsWith(RegExp('https?://'))
+    final candidate =
+        trimmed.startsWith(RegExp('https?://', caseSensitive: false))
         ? trimmed
         : 'https://$trimmed';
     final uri = Uri.parse(candidate);
@@ -1692,13 +2089,20 @@ $body
   }
 
   _SharedWebpageText? _parseSharedWebpageText(String value) {
-    final match = RegExp(r'https?://[^\s]+').firstMatch(value);
+    final match = RegExp(
+      r'(?:https?://|www\.)[^\s<>"，。！？、]+',
+      caseSensitive: false,
+    ).firstMatch(value);
     if (match == null) {
       return null;
     }
     var url = match.group(0)!.trim();
     while (url.isNotEmpty &&
-        RegExp(r'[，。！？；、,.!?;)\]}>》」』]').hasMatch(url[url.length - 1])) {
+        RegExp(r'[，。！？；、,.!?;\]}>》」』]').hasMatch(url[url.length - 1])) {
+      url = url.substring(0, url.length - 1);
+    }
+    if (url.endsWith(')') &&
+        ')'.allMatches(url).length > '('.allMatches(url).length) {
       url = url.substring(0, url.length - 1);
     }
     if (url.isEmpty) {
@@ -1706,8 +2110,9 @@ $body
     }
     final title = [
       value.substring(0, match.start),
-      value.substring(match.end),
+      value.substring(match.end).replaceFirst(RegExp(r'^[，。！？；、》」』\s]+'), ''),
     ].join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (url.toLowerCase().startsWith('www.')) url = 'https://$url';
     return _SharedWebpageText(url: url, title: title);
   }
 

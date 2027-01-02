@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/time_event.dart';
+import 'app_maintenance.dart';
 import 'cloud_sync_service.dart';
 import 'deleted_record_service.dart';
 import 'local_database.dart';
@@ -15,33 +16,35 @@ class PersistenceService {
 
   final DeletedRecordService _deletedRecordService = DeletedRecordService();
 
-  Future<List<TimeEvent>> loadEvents() async {
-    await _migrateLegacyEventsIfNeeded();
+  Future<List<TimeEvent>> loadEvents() {
+    return AppMaintenance.guardWrite(() async {
+      await _migrateLegacyEventsIfNeeded();
 
-    final db = await LocalDatabase.instance.database;
-    final rows = await db.query('time_events', orderBy: 'added_at DESC');
+      final db = await LocalDatabase.instance.database;
+      final rows = await db.query('time_events', orderBy: 'added_at DESC');
 
-    if (rows.isNotEmpty) {
-      return rows
-          .map(
-            (row) => TimeEvent.fromJson({
-              'id': row['id'],
-              'hours': row['hours'],
-              'minutes': row['minutes'],
-              'description': row['description'],
-              'note': row['note'],
-              'addedAt': row['added_at'],
-              'type': row['type'],
-              'linkedTodoId': row['linked_todo_id'],
-              'linkedTodoTitle': row['linked_todo_title'],
-              'recordMode': row['record_mode'],
-            }),
-          )
-          .toList();
-    }
+      if (rows.isNotEmpty) {
+        return rows
+            .map(
+              (row) => TimeEvent.fromJson({
+                'id': row['id'],
+                'hours': row['hours'],
+                'minutes': row['minutes'],
+                'description': row['description'],
+                'note': row['note'],
+                'addedAt': row['added_at'],
+                'type': row['type'],
+                'linkedTodoId': row['linked_todo_id'],
+                'linkedTodoTitle': row['linked_todo_title'],
+                'recordMode': row['record_mode'],
+              }),
+            )
+            .toList();
+      }
 
-    // Once migrated, an empty table means the last event was deleted.
-    return [];
+      // Once migrated, an empty table means the last event was deleted.
+      return [];
+    });
   }
 
   Map<String, Object?> _row(TimeEvent event) => {
@@ -58,38 +61,42 @@ class PersistenceService {
     'record_mode': event.recordMode.name,
   };
 
-  Future<void> addEvent(TimeEvent event) async {
-    final db = await LocalDatabase.instance.database;
-    await db.transaction((txn) async {
-      await txn.insert('time_events', _row(event));
-      await _deletedRecordService.clearDeletion(
-        entityType: DeletedRecordService.entityTimeEvent,
-        entityId: event.id,
-        executor: txn,
-      );
+  Future<void> addEvent(TimeEvent event) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      await db.transaction((txn) async {
+        await txn.insert('time_events', _row(event));
+        await _deletedRecordService.clearDeletion(
+          entityType: DeletedRecordService.entityTimeEvent,
+          entityId: event.id,
+          executor: txn,
+        );
+      });
+      CloudSyncService.instance.scheduleSync();
     });
-    CloudSyncService.instance.scheduleSync();
   }
 
-  Future<void> deleteEvents(Set<String> ids) async {
-    if (ids.isEmpty) return;
-    final db = await LocalDatabase.instance.database;
-    final stamp = DateTime.now().toUtc().toIso8601String();
-    const kind = DeletedRecordService.entityTimeEvent;
-    await db.transaction((txn) async {
-      final batch = txn.batch();
-      for (final id in ids) {
-        batch.delete('time_events', where: 'id=?', whereArgs: [id]);
-        batch.insert('deleted_records', {
-          'record_key': '$kind:$id',
-          'entity_type': kind,
-          'entity_id': id,
-          'deleted_at': stamp,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-      await batch.commit(noResult: true);
+  Future<void> deleteEvents(Set<String> ids) {
+    return AppMaintenance.guardWrite(() async {
+      if (ids.isEmpty) return;
+      final db = await LocalDatabase.instance.database;
+      final stamp = DateTime.now().toUtc().toIso8601String();
+      const kind = DeletedRecordService.entityTimeEvent;
+      await db.transaction((txn) async {
+        final batch = txn.batch();
+        for (final id in ids) {
+          batch.delete('time_events', where: 'id=?', whereArgs: [id]);
+          batch.insert('deleted_records', {
+            'record_key': '$kind:$id',
+            'entity_type': kind,
+            'entity_id': id,
+            'deleted_at': stamp,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await batch.commit(noResult: true);
+      });
+      CloudSyncService.instance.scheduleSync();
     });
-    CloudSyncService.instance.scheduleSync();
   }
 
   Future<void> _migrateLegacyEventsIfNeeded() async {

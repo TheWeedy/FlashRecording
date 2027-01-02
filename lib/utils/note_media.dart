@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:sqflite/sqflite.dart';
+import 'app_maintenance.dart';
 import 'local_database.dart';
 
 const diaryCardKey = 'diaryCard';
@@ -66,30 +67,32 @@ class NoteMedia {
     String kind,
     String name,
     Uint8List bytes,
-  ) async {
-    if (bytes.isEmpty || bytes.length > mediaLimit) {
-      throw const FormatException('附件大小应在 1 字节至 8 MB 之间');
-    }
-    final card = DiaryCardData(
-      kind,
-      name,
-      hash: sha256.convert(bytes).toString(),
-      size: bytes.length,
-    );
-    final db = await LocalDatabase.instance.database;
-    await db.transaction((txn) async {
-      for (int i = 0; i < card.chunks; i++) {
-        await txn.insert('note_media_chunks', {
-          'id': '${card.hash}-$i',
-          'bytes': Uint8List.sublistView(
-            bytes,
-            i * _chunk,
-            math.min(bytes.length, (i + 1) * _chunk),
-          ),
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  ) {
+    return AppMaintenance.guardWrite(() async {
+      if (bytes.isEmpty || bytes.length > mediaLimit) {
+        throw const FormatException('附件大小应在 1 字节至 8 MB 之间');
       }
+      final card = DiaryCardData(
+        kind,
+        name,
+        hash: sha256.convert(bytes).toString(),
+        size: bytes.length,
+      );
+      final db = await LocalDatabase.instance.database;
+      await db.transaction((txn) async {
+        for (int i = 0; i < card.chunks; i++) {
+          await txn.insert('note_media_chunks', {
+            'id': '${card.hash}-$i',
+            'bytes': Uint8List.sublistView(
+              bytes,
+              i * _chunk,
+              math.min(bytes.length, (i + 1) * _chunk),
+            ),
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      });
+      return card;
     });
-    return card;
   }
 
   static Future<Uint8List> read(DiaryCardData card) async {
@@ -113,72 +116,74 @@ class NoteMedia {
   }
 
   // Immutable chunks: list metadata only, transfer missing chunks individually.
-  static Future<void> sync(PocketBase pb, String owner) async {
-    final db = await LocalDatabase.instance.database,
-        cards = <String, DiaryCardData>{};
-    final rows = await db.query(
-      'notes',
-      columns: ['delta_json'],
-      where: 'delta_json LIKE ?',
-      whereArgs: ['%"$diaryCardKey"%'],
-    );
-    for (final row in rows) {
-      for (final op in jsonDecode(row['delta_json'] as String) as List) {
-        final v = op['insert'];
-        if (v is Map && v[diaryCardKey] is String) {
-          final c = DiaryCardData.decode(v[diaryCardKey]);
-          if (c.kind != 'mood') cards[c.hash] = c;
-        }
-      }
-    }
-    if (cards.isEmpty) return;
-    final collection = pb.collection('sync_records');
-    final remote = await collection.getFullList(
-      filter: 'owner="$owner" && entity_type="$entity"',
-      fields: 'id,local_id',
-    );
-    final ids = {for (final r in remote) r.getStringValue('local_id'): r.id};
-    final locals = (await db.query(
-      'note_media_chunks',
-      columns: ['id'],
-    )).map((r) => r['id']).toSet();
-    for (final c in cards.values) {
-      for (int i = 0; i < c.chunks; i++) {
-        final id = '${c.hash}-$i', rid = ids[id];
-        if (locals.contains(id) && rid != null) continue;
-        if (rid == null && locals.contains(id)) {
-          final r = await db.query(
-            'note_media_chunks',
-            where: 'id=?',
-            whereArgs: [id],
-          );
-          await collection.create(
-            body: {
-              'owner': owner,
-              'entity_type': entity,
-              'local_id': id,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-              'payload_json': jsonEncode({
-                'bytes': base64Encode(r.first['bytes'] as Uint8List),
-              }),
-            },
-          );
-        } else if (rid != null) {
-          final row = await collection.getOne(rid, fields: 'payload_json');
-          final bytes = base64Decode(
-            jsonDecode(row.getStringValue('payload_json'))['bytes'] as String,
-          );
-          if (bytes.length != math.min(_chunk, c.size - i * _chunk)) {
-            throw const FormatException('附件分片大小错误');
+  static Future<void> sync(PocketBase pb, String owner) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database,
+          cards = <String, DiaryCardData>{};
+      final rows = await db.query(
+        'notes',
+        columns: ['delta_json'],
+        where: 'delta_json LIKE ?',
+        whereArgs: ['%"$diaryCardKey"%'],
+      );
+      for (final row in rows) {
+        for (final op in jsonDecode(row['delta_json'] as String) as List) {
+          final v = op['insert'];
+          if (v is Map && v[diaryCardKey] is String) {
+            final c = DiaryCardData.decode(v[diaryCardKey]);
+            if (c.kind != 'mood') cards[c.hash] = c;
           }
-          await db.insert('note_media_chunks', {
-            'id': id,
-            'bytes': bytes,
-          }, conflictAlgorithm: ConflictAlgorithm.replace);
-        } else {
-          throw const FormatException('附件未完整上传，请在原设备同步');
         }
       }
-    }
+      if (cards.isEmpty) return;
+      final collection = pb.collection('sync_records');
+      final remote = await collection.getFullList(
+        filter: 'owner="$owner" && entity_type="$entity"',
+        fields: 'id,local_id',
+      );
+      final ids = {for (final r in remote) r.getStringValue('local_id'): r.id};
+      final locals = (await db.query(
+        'note_media_chunks',
+        columns: ['id'],
+      )).map((r) => r['id']).toSet();
+      for (final c in cards.values) {
+        for (int i = 0; i < c.chunks; i++) {
+          final id = '${c.hash}-$i', rid = ids[id];
+          if (locals.contains(id) && rid != null) continue;
+          if (rid == null && locals.contains(id)) {
+            final r = await db.query(
+              'note_media_chunks',
+              where: 'id=?',
+              whereArgs: [id],
+            );
+            await collection.create(
+              body: {
+                'owner': owner,
+                'entity_type': entity,
+                'local_id': id,
+                'updated_at': DateTime.now().toUtc().toIso8601String(),
+                'payload_json': jsonEncode({
+                  'bytes': base64Encode(r.first['bytes'] as Uint8List),
+                }),
+              },
+            );
+          } else if (rid != null) {
+            final row = await collection.getOne(rid, fields: 'payload_json');
+            final bytes = base64Decode(
+              jsonDecode(row.getStringValue('payload_json'))['bytes'] as String,
+            );
+            if (bytes.length != math.min(_chunk, c.size - i * _chunk)) {
+              throw const FormatException('附件分片大小错误');
+            }
+            await db.insert('note_media_chunks', {
+              'id': id,
+              'bytes': bytes,
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+          } else {
+            throw const FormatException('附件未完整上传，请在原设备同步');
+          }
+        }
+      }
+    });
   }
 }

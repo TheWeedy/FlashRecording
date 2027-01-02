@@ -8,6 +8,7 @@ import '../../widgets/miuix_controls.dart';
 import 'package:flutter/material.dart';
 import 'planner_entry.dart';
 import 'habit_symbol.dart';
+import '../../utils/notification_preferences.dart';
 import '../../utils/notification_service.dart';
 
 class PlanForm extends StatefulWidget {
@@ -129,6 +130,7 @@ class _PlanFormState extends State<PlanForm> {
     }
     if (d['reminder'] >= 0 &&
         (Platform.isAndroid || Platform.isMacOS) &&
+        await ReminderCategory.planner.isEnabled() &&
         !await NotificationService.instance.ensurePermissionGranted()) {
       if (mounted) {
         warn(

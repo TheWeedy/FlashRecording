@@ -50,6 +50,7 @@ class FilesScreenState extends State<FilesScreen>
   bool _isImporting = false;
   bool _isAiTitling = false;
   Timer? _searchDebounce;
+  int _loadGeneration = 0;
 
   @override
   PageFabController get pageFabController => widget.fabController;
@@ -118,13 +119,14 @@ class FilesScreenState extends State<FilesScreen>
   }
 
   Future<void> _load({bool reloadTags = true}) async {
+    final generation = ++_loadGeneration;
     final items = await _service.loadItems(
       query: _searchController.text,
       tagId: _selectedTagId,
       archived: _view == _FileLibraryView.archived,
     );
     final tags = reloadTags ? await _service.loadTags() : _tags;
-    if (!mounted) {
+    if (!mounted || generation != _loadGeneration) {
       return;
     }
     setState(() {

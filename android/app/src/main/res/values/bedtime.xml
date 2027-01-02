@@ -15,5 +15,8 @@
     <string name="bedtime_note_save">Save &amp; pin</string>
     <string name="bedtime_note_turned_off">Pinned bedtime note turned off</string>
     <string name="bedtime_note_saved">Pinned until the cutoff time</string>
+    <string name="bedtime_note_muted">Note saved. Bedtime notifications are off.</string>
+    <string name="bedtime_note_paused">Bedtime notifications are off. Turn them on before the cutoff to pin this note.</string>
+    <string name="bedtime_note_save_only">Save</string>
     <string name="bedtime_note_empty">Tap to edit before-bed plans</string>
 </resources>

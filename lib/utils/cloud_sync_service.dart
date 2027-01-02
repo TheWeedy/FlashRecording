@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -14,6 +13,8 @@ import '../features/planner/planner_entry.dart';
 import '../features/planner/planner_reminders.dart';
 import 'deleted_record_service.dart';
 import 'local_database.dart';
+import 'managed_file_cleanup.dart';
+import 'managed_file_paths.dart';
 import 'note_media.dart';
 import 'pocketbase_auth_service.dart';
 import 'sync_settings_service.dart';
@@ -91,23 +92,142 @@ class CloudSyncService {
   Future<bool>? _activeSync;
   bool _pendingSync = false;
   bool _forceNextSync = false;
+  bool _maintenance = false;
+  bool _maintenanceSnapshotPending = false;
+  bool _maintenanceSnapshotForce = false;
+  int _maintenanceStartRevision = 0;
+  int _inFlightOperations = 0;
+  final List<Completer<void>> _idleWaiters = [];
+  Future<void> _dirtyMarkChain = Future<void>.value();
+  Future<void> _remoteQueue = Future<void>.value();
+  int _localChangeGeneration = 0;
   DateTime? _lastAttemptAt;
 
+  Future<T> _serializeRemote<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _remoteQueue = _remoteQueue.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
+  }
+
+  void _beginOperation() {
+    _inFlightOperations++;
+  }
+
+  void _endOperation() {
+    _inFlightOperations--;
+    if (_inFlightOperations == 0 && _idleWaiters.isNotEmpty) {
+      final waiters = List<Completer<void>>.of(_idleWaiters);
+      _idleWaiters.clear();
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) waiter.complete();
+      }
+    }
+  }
+
+  Future<void> _waitForIdle() async {
+    if (_inFlightOperations == 0) return;
+    final waiter = Completer<void>();
+    _idleWaiters.add(waiter);
+    await waiter.future;
+  }
+
+  int get inFlightOperations => _inFlightOperations;
+
+  @visibleForTesting
+  Future<void> Function()? debugOnEnterMaintenanceWaiting;
+
+  /// Pauses background sync while the local database/files are replaced.
+  /// Waits for queued drains, direct syncAccount calls and best-effort pushes.
+  Future<void> enterMaintenance() async {
+    _maintenance = true;
+    final pendingBefore = _pendingSync;
+    final forceBefore = _forceNextSync;
+    _debounceTimer?.cancel();
+    final active = _activeSync;
+    if (active != null || _inFlightOperations > 0) {
+      final hook = debugOnEnterMaintenanceWaiting;
+      if (hook != null) await hook();
+    }
+    if (active != null) {
+      try {
+        await active;
+      } catch (_) {}
+    }
+    await _waitForIdle();
+    await _dirtyMarkChain;
+    _maintenanceStartRevision = await _settingsService.currentLocalRevision();
+    _maintenanceSnapshotPending = pendingBefore || _pendingSync;
+    _maintenanceSnapshotForce = forceBefore || _forceNextSync;
+    _pendingSync = false;
+    _forceNextSync = false;
+  }
+
+  /// Successful restore keeps the old behaviour: no stale pending upload of
+  /// pre-restore work is scheduled, and the persisted dirty flag left by
+  /// pre-restore writers is cleared while writers are still blocked. Aborted
+  /// restore preserves the original pending/force triggers and does not clear
+  /// dirty state, so dirty local edits still sync later.
+  Future<void> leaveMaintenance({required bool aborted}) async {
+    if (aborted) {
+      await _dirtyMarkChain;
+      _maintenance = false;
+      _pendingSync = _pendingSync || _maintenanceSnapshotPending;
+      _forceNextSync = _forceNextSync || _maintenanceSnapshotForce;
+      _maintenanceSnapshotPending = false;
+      _maintenanceSnapshotForce = false;
+      if (_pendingSync || _forceNextSync) {
+        _scheduleDrain(_debounceDuration);
+      }
+      return;
+    }
+    await _dirtyMarkChain;
+    await _settingsService.clearLocalDirtyIfRevisionUnchanged(
+      _maintenanceStartRevision,
+    );
+    _dirtyMarkChain = Future<void>.value();
+    _maintenance = false;
+    final hasNewWork = _pendingSync || _forceNextSync;
+    _maintenanceSnapshotPending = false;
+    _maintenanceSnapshotForce = false;
+    if (hasNewWork) {
+      _scheduleDrain(_debounceDuration);
+    } else {
+      _pendingSync = false;
+      _forceNextSync = false;
+    }
+  }
+
+  bool get isInMaintenance => _maintenance;
+  bool get isSyncPending => _pendingSync || _forceNextSync;
+
   void scheduleSync() {
-    unawaited(_settingsService.markLocalDirty());
+    _localChangeGeneration++;
+    final mark = _settingsService.markLocalDirty();
+    _dirtyMarkChain = _dirtyMarkChain
+        .then((_) => mark)
+        .catchError((Object _) {});
     _pendingSync = true;
     // Local edits should upload after the debounce window even if a pull just
     // ran; otherwise the minimum interval makes sync look stalled.
     _forceNextSync = true;
+    if (_maintenance) return;
     _scheduleDrain(_debounceDuration);
   }
 
   Future<void> syncNow({bool force = false, bool throwOnError = false}) async {
+    if (_maintenance) return;
     final activeSync = _activeSync;
     if (activeSync != null && !force && !throwOnError) {
       await activeSync.catchError((_) => false);
       return;
     }
+    if (_maintenance) return;
 
     // Passive navigation should not enqueue a trailing full sync.
     final last = _lastAttemptAt;
@@ -125,6 +245,24 @@ class CloudSyncService {
   }
 
   Future<void> pushLocalRecordNow({
+    required String entityType,
+    required String localId,
+  }) async {
+    if (_maintenance) return;
+    _beginOperation();
+    try {
+      await _serializeRemote(
+        () => _pushLocalRecordNowInternal(
+          entityType: entityType,
+          localId: localId,
+        ),
+      );
+    } finally {
+      _endOperation();
+    }
+  }
+
+  Future<void> _pushLocalRecordNowInternal({
     required String entityType,
     required String localId,
   }) async {
@@ -169,11 +307,13 @@ class CloudSyncService {
   void _scheduleDrain(Duration delay) {
     _debounceTimer?.cancel();
     _debounceTimer = Timer(delay, () {
+      if (_maintenance) return;
       unawaited(_drainQueue());
     });
   }
 
   Future<void> _drainQueue({bool throwOnError = false}) async {
+    if (_maintenance) return;
     if (_activeSync != null) {
       try {
         await _activeSync;
@@ -182,11 +322,14 @@ class CloudSyncService {
           rethrow;
         }
       }
+      // Maintenance may have started while waiting for the previous sync.
+      if (_maintenance) return;
       if (!_pendingSync && !_forceNextSync) {
         return;
       }
     }
 
+    if (_maintenance) return;
     if (!_pendingSync && !_forceNextSync) {
       return;
     }
@@ -269,6 +412,19 @@ class CloudSyncService {
   }
 
   Future<void> syncAccount(PocketBase pb, String userId) async {
+    if (_maintenance) return;
+    _beginOperation();
+    try {
+      await _serializeRemote(() => _syncAccountInternal(pb, userId));
+    } finally {
+      _endOperation();
+    }
+  }
+
+  Future<void> _syncAccountInternal(PocketBase pb, String userId) async {
+    await _dirtyMarkChain;
+    final generationAtStart = _localChangeGeneration;
+    final revisionAtStart = await _settingsService.currentLocalRevision();
     final localRecords = await _loadLocalRecords();
     final remoteRecords = await _loadRemoteRecords(pb, userId);
     final affected = <String>{};
@@ -290,9 +446,12 @@ class CloudSyncService {
         if (remote.entityType == planDefinitions &&
             remote.isDeleted &&
             local?.deletedAt == null) {
-          await _applyRemoteRecord(remote);
-          affected.add(remote.localId);
-          changedLocal = true;
+          if (await _applyRemoteRecord(remote)) {
+            affected.add(remote.localId);
+            changedLocal = true;
+          } else {
+            await _queueLocalWinner(remote, recordsToPush);
+          }
           continue;
         }
       }
@@ -306,11 +465,14 @@ class CloudSyncService {
       }
 
       if (local == null) {
-        await _applyRemoteRecord(remote);
-        if (planKinds.contains(remote.entityType)) {
-          affected.add(remote.localId.split(":").first);
+        if (await _applyRemoteRecord(remote)) {
+          if (planKinds.contains(remote.entityType)) {
+            affected.add(remote.localId.split(":").first);
+          }
+          changedLocal = true;
+        } else {
+          await _queueLocalWinner(remote, recordsToPush);
         }
-        changedLocal = true;
         continue;
       }
 
@@ -319,17 +481,23 @@ class CloudSyncService {
       if (localChangedAt.isAfter(remoteChangedAt)) {
         recordsToPush.add(_PushJob(local, remote: remote));
       } else if (remoteChangedAt.isAfter(localChangedAt)) {
-        await _applyRemoteRecord(remote);
-        if (planKinds.contains(remote.entityType)) {
-          affected.add(remote.localId.split(":").first);
+        if (await _applyRemoteRecord(remote)) {
+          if (planKinds.contains(remote.entityType)) {
+            affected.add(remote.localId.split(":").first);
+          }
+          changedLocal = true;
+        } else {
+          await _queueLocalWinner(remote, recordsToPush);
         }
-        changedLocal = true;
       } else if (!_recordsHaveSameContent(local, remote)) {
         if (planKinds.contains(remote.entityType) &&
             _preferPlannerRemote(local, remote)) {
-          await _applyRemoteRecord(remote);
-          affected.add(remote.localId.split(':').first);
-          changedLocal = true;
+          if (await _applyRemoteRecord(remote)) {
+            affected.add(remote.localId.split(':').first);
+            changedLocal = true;
+          } else {
+            await _queueLocalWinner(remote, recordsToPush);
+          }
         } else {
           recordsToPush.add(_PushJob(local, remote: remote));
         }
@@ -369,8 +537,94 @@ class CloudSyncService {
     if (changedLocal ||
         changedRemote ||
         await _settingsService.isLocalDirty()) {
-      await _settingsService.clearLocalDirty();
+      // If a local edit scheduled new work while this sync was in flight, keep
+      // the persisted dirty flag so failure retry and the next drain still run.
+      // The revision check is also enforced atomically in SharedPreferences so
+      // an edit arriving around this clear cannot be marked as synced.
+      if (!_pendingSync &&
+          !_forceNextSync &&
+          _localChangeGeneration == generationAtStart &&
+          await _settingsService.currentLocalRevision() == revisionAtStart) {
+        await _settingsService.clearLocalDirtyIfRevisionUnchanged(
+          revisionAtStart,
+        );
+      }
     }
+  }
+
+  Future<void> _queueLocalWinner(
+    _RemoteSyncRecord remote,
+    List<_PushJob> recordsToPush,
+  ) async {
+    final current = await _loadLocalRecord(remote.entityType, remote.localId);
+    if (current != null) {
+      recordsToPush.add(_PushJob(current, remote: remote));
+    }
+  }
+
+  Future<_SyncRecord?> _loadLocalRecord(
+    String entityType,
+    String localId,
+  ) async {
+    final spec = _entityTables[entityType];
+    if (spec == null) return null;
+    final db = await LocalDatabase.instance.database;
+    final rows = await db.query(
+      spec.table,
+      where: 'id = ?',
+      whereArgs: [localId],
+      limit: 1,
+    );
+    _SyncRecord? record;
+    if (rows.isNotEmpty) {
+      final row = rows.first;
+      final tags = entityType == _fileItem
+          ? await db
+                .query(
+                  'file_item_tags',
+                  columns: ['tag_id'],
+                  where: 'file_item_id = ?',
+                  whereArgs: [localId],
+                  orderBy: 'tag_id ASC',
+                )
+                .then((value) => [for (final r in value) '${r['tag_id']}'])
+          : const <String>[];
+      final payload = await _payloadForRow(
+        tags: tags,
+        entityType: entityType,
+        row: row,
+      );
+      final updatedAt = _parseDate(
+        row[spec.timestampColumn],
+        fallback: _fallbackRowTimestamp(row),
+      );
+      record = _SyncRecord(
+        entityType: entityType,
+        localId: localId,
+        payload: payload,
+        updatedAt: updatedAt,
+      );
+    }
+    final tomb = await db.query(
+      'deleted_records',
+      where: 'record_key = ?',
+      whereArgs: ['$entityType:$localId'],
+      limit: 1,
+    );
+    if (tomb.isNotEmpty) {
+      final deletedAt = _parseDate(tomb.first['deleted_at']);
+      final deleted = _SyncRecord(
+        entityType: entityType,
+        localId: localId,
+        payload: const {},
+        updatedAt: deletedAt,
+        deletedAt: deletedAt,
+      );
+      if (record == null || deleted.changedAt.isAfter(record.changedAt)) {
+        record = deleted;
+      }
+    }
+    return record;
   }
 
   Future<Map<String, _SyncRecord>> _loadLocalRecords() async {
@@ -454,15 +708,23 @@ class CloudSyncService {
     return payload;
   }
 
-  Future<String> _readFileItemMarkdownContent(Map<String, Object?> row) async {
-    final markdownPath = '${row['markdown_path'] ?? ''}'.trim();
-    final localPath = '${row['local_path'] ?? ''}'.trim();
+  Future<String?> _readFileItemMarkdownContent(Map<String, Object?> row) async {
+    final basePath = await ManagedFilePaths.basePath();
+    final markdownPath = ManagedFilePaths.resolve(
+      '${row['markdown_path'] ?? ''}',
+      basePath,
+    );
+    final localPath = ManagedFilePaths.resolve(
+      '${row['local_path'] ?? ''}',
+      basePath,
+    );
     final kind = '${row['kind'] ?? ''}'.trim();
     final candidates = <String>[
       if (markdownPath.isNotEmpty) markdownPath,
       if (kind == 'text' && localPath.isNotEmpty && localPath != markdownPath)
         localPath,
     ];
+    if (candidates.isEmpty) return null;
     for (final path in candidates) {
       try {
         final file = File(path);
@@ -470,10 +732,11 @@ class CloudSyncService {
           return await file.readAsString();
         }
       } catch (_) {
-        // Ignore unreadable local files; the preview metadata still syncs.
+        // Unreadable local files send null (no content provided) rather than
+        // an empty string that would erase the remote copy.
       }
     }
-    return '';
+    return null;
   }
 
   Future<Map<String, _RemoteSyncRecord>> _loadRemoteRecords(
@@ -576,9 +839,44 @@ class CloudSyncService {
       return;
     }
 
+    final refreshed = <_PushJob>[];
+    for (final job in jobs) {
+      final latest = await _loadLocalRecord(
+        job.local.entityType,
+        job.local.localId,
+      );
+      var candidate = latest != null
+          ? _PushJob(latest, remote: job.remote)
+          : job;
+      if (candidate.remote?.recordId != null) {
+        final latestRemote = await _findRemoteRecord(
+          pb,
+          userId,
+          candidate.local,
+        );
+        if (latestRemote != null) {
+          if (latestRemote.changedAt.isAfter(candidate.local.changedAt)) {
+            final applied = await _applyRemoteRecord(latestRemote);
+            if (!applied) {
+              final current = await _loadLocalRecord(
+                latestRemote.entityType,
+                latestRemote.localId,
+              );
+              if (current != null) {
+                refreshed.add(_PushJob(current, remote: latestRemote));
+              }
+            }
+            continue;
+          }
+          candidate = _PushJob(candidate.local, remote: latestRemote);
+        }
+      }
+      refreshed.add(candidate);
+    }
+    if (refreshed.isEmpty) return;
     final batch = pb.createBatch();
     final collection = batch.collection(_collection);
-    for (final job in jobs) {
+    for (final job in refreshed) {
       final body = _remoteBody(userId, job.local);
       final recordId = job.remote?.recordId;
       if (recordId == null) {
@@ -592,16 +890,16 @@ class CloudSyncService {
       final results = await batch.send();
       for (
         var index = 0;
-        index < results.length && index < jobs.length;
+        index < results.length && index < refreshed.length;
         index++
       ) {
         final status = results[index].status.toInt();
         if (status >= 400) {
-          await _pushRecordWithConflictRecovery(pb, userId, jobs[index]);
+          await _pushRecordWithConflictRecovery(pb, userId, refreshed[index]);
         }
       }
     } on ClientException {
-      for (final job in jobs) {
+      for (final job in refreshed) {
         await _pushRecordWithConflictRecovery(pb, userId, job);
       }
     }
@@ -612,23 +910,53 @@ class CloudSyncService {
     String userId,
     _PushJob job,
   ) async {
-    final local = job.local;
+    final latest = await _loadLocalRecord(
+      job.local.entityType,
+      job.local.localId,
+    );
+    final effective =
+        latest != null && !latest.changedAt.isBefore(job.local.changedAt)
+        ? _PushJob(latest, remote: job.remote)
+        : job;
+    var local = effective.local;
+    var remote = effective.remote;
+    if (remote?.recordId != null) {
+      final latestRemote = await _findRemoteRecord(pb, userId, local);
+      if (latestRemote != null) {
+        if (latestRemote.changedAt.isAfter(local.changedAt)) {
+          final applied = await _applyRemoteRecord(latestRemote);
+          if (applied) return;
+          final current = await _loadLocalRecord(
+            latestRemote.entityType,
+            latestRemote.localId,
+          );
+          if (current == null ||
+              !current.changedAt.isAfter(latestRemote.changedAt)) {
+            return;
+          }
+          local = current;
+          remote = latestRemote;
+        } else {
+          remote = latestRemote;
+        }
+      }
+    }
     try {
-      await _pushRecord(pb, userId, local, remote: job.remote);
+      await _pushRecord(pb, userId, local, remote: remote);
     } on ClientException catch (error) {
-      if (job.remote?.recordId != null && error.statusCode == 404) {
+      if (remote?.recordId != null && error.statusCode == 404) {
         await _pushRecord(pb, userId, local);
         return;
       }
       if (!_isLikelyCreateConflict(error)) {
         rethrow;
       }
-      final remote = await _findRemoteRecord(pb, userId, local);
-      if (remote == null) {
+      final foundRemote = await _findRemoteRecord(pb, userId, local);
+      if (foundRemote == null) {
         rethrow;
       }
-      if (local.changedAt.isAfter(remote.changedAt)) {
-        await _pushRecord(pb, userId, local, remote: remote);
+      if (local.changedAt.isAfter(foundRemote.changedAt)) {
+        await _pushRecord(pb, userId, local, remote: foundRemote);
       }
     }
   }
@@ -726,53 +1054,130 @@ class CloudSyncService {
     return value.replaceAll('\\', r'\\').replaceAll('"', r'\"');
   }
 
-  Future<void> _applyRemoteRecord(_RemoteSyncRecord remote) async {
+  Future<bool> _applyRemoteRecord(_RemoteSyncRecord remote) async {
+    final spec = _entityTables[remote.entityType];
+    if (spec == null) return false;
     final db = await LocalDatabase.instance.database;
-    await db.transaction((txn) async {
-      // Re-read inside the write transaction: the user may have edited while
-      // the server snapshot was in flight.
-      if (planKinds.contains(remote.entityType)) {
-        final tomb = await txn.query(
-          'deleted_records',
-          where: 'record_key=?',
-          whereArgs: [remote.key],
-        );
-        final rows = await txn.query(
-          _entityTables[remote.entityType]!.table,
-          where: 'id=?',
-          whereArgs: [remote.localId],
-        );
-        if (tomb.isNotEmpty &&
-            !remote.isDeleted &&
-            remote.entityType == planDefinitions) {
-          return;
+    final basePath = await ManagedFilePaths.basePath();
+    String? createdFileAbsolute;
+    var committed = false;
+    try {
+      final outcome = await db.transaction((txn) async {
+        if (await _shouldKeepLocalDuringApply(txn, remote, spec)) {
+          return const _ApplyOutcome.applied(false);
         }
-        if (!(remote.entityType == planDefinitions && remote.isDeleted)) {
-          final at = tomb.isNotEmpty
-              ? _parseDate(tomb.single['deleted_at'])
-              : rows.isEmpty
-              ? null
-              : _parseDate(rows.single['updated_at']);
-          if (at != null && at.isAfter(remote.changedAt)) return;
+        if (remote.isDeleted) {
+          return _applyRemoteDelete(txn, remote);
+        }
+        return _applyRemoteUpsert(
+          txn,
+          remote,
+          basePath,
+          onFileCreated: (path) => createdFileAbsolute = path,
+        );
+      });
+      if (!outcome.applied) {
+        return false;
+      }
+      committed = true;
+      if (outcome.cleanupQueued) {
+        try {
+          await ManagedFileCleanup.drain();
+        } catch (_) {
+          // Cleanup stays queued for retry; the DB commit already succeeded.
         }
       }
-      if (remote.isDeleted) {
-        await _applyRemoteDelete(txn, remote);
-      } else {
-        await _applyRemoteUpsert(txn, remote);
+      return true;
+    } catch (_) {
+      final created = createdFileAbsolute;
+      if (!committed && created != null) {
+        try {
+          final file = File(created);
+          if (await file.exists()) await file.delete();
+        } catch (_) {
+          // Best effort cleanup of the unpublished file.
+        }
       }
-    });
+      rethrow;
+    }
   }
 
-  Future<void> _applyRemoteDelete(
+  Future<bool> _shouldKeepLocalDuringApply(
+    Transaction txn,
+    _RemoteSyncRecord remote,
+    _TableSpec spec,
+  ) async {
+    final rows = await txn.query(
+      spec.table,
+      where: 'id = ?',
+      whereArgs: [remote.localId],
+      limit: 1,
+    );
+    final tomb = await txn.query(
+      'deleted_records',
+      where: 'record_key = ?',
+      whereArgs: [remote.key],
+      limit: 1,
+    );
+    DateTime? localChangedAt;
+    var hasTombstone = false;
+    if (rows.isNotEmpty) {
+      localChangedAt = _parseDate(
+        rows.first[spec.timestampColumn],
+        fallback: _fallbackRowTimestamp(rows.first),
+      );
+    }
+    if (tomb.isNotEmpty) {
+      final deletedAt = _parseDate(tomb.first['deleted_at']);
+      hasTombstone = true;
+      if (localChangedAt == null || deletedAt.isAfter(localChangedAt)) {
+        localChangedAt = deletedAt;
+      } else {
+        hasTombstone = false;
+      }
+    }
+    if (remote.entityType == planDefinitions &&
+        hasTombstone &&
+        !remote.isDeleted) {
+      return true;
+    }
+    if (remote.entityType == planDefinitions && remote.isDeleted) {
+      return false;
+    }
+    if (localChangedAt == null) return false;
+    return !localChangedAt.isBefore(remote.changedAt);
+  }
+
+  Future<_ApplyOutcome> _applyRemoteDelete(
     Transaction txn,
     _RemoteSyncRecord remote,
   ) async {
     final spec = _entityTables[remote.entityType];
     if (spec == null) {
-      return;
+      return const _ApplyOutcome.applied(false);
     }
     if (remote.entityType == _fileItem) {
+      final existing = await txn.query(
+        'file_items',
+        columns: ['local_path', 'markdown_path'],
+        where: 'id = ?',
+        whereArgs: [remote.localId],
+        limit: 1,
+      );
+      final paths = <String>[];
+      if (existing.isNotEmpty) {
+        final local = '${existing.first['local_path'] ?? ''}';
+        final markdown = '${existing.first['markdown_path'] ?? ''}';
+        if (local.isNotEmpty) paths.add(local);
+        if (markdown.isNotEmpty && markdown != local) paths.add(markdown);
+      }
+      if (paths.isNotEmpty) {
+        await ManagedFileCleanup.enqueue(
+          txn,
+          paths,
+          timestamp: DateTime.now().toUtc().toIso8601String(),
+        );
+      }
       await txn.delete(
         'file_item_tags',
         where: 'file_item_id = ?',
@@ -792,15 +1197,21 @@ class CloudSyncService {
       deletedAt: remote.deletedAt,
       executor: txn,
     );
+    return _ApplyOutcome.applied(
+      true,
+      cleanupQueued: remote.entityType == _fileItem,
+    );
   }
 
-  Future<void> _applyRemoteUpsert(
+  Future<_ApplyOutcome> _applyRemoteUpsert(
     Transaction txn,
     _RemoteSyncRecord remote,
-  ) async {
+    String basePath, {
+    void Function(String absolute)? onFileCreated,
+  }) async {
     final spec = _entityTables[remote.entityType];
     if (spec == null) {
-      return;
+      return const _ApplyOutcome.applied(false);
     }
     final payload = Map<String, dynamic>.from(remote.payload);
     if (planKinds.contains(remote.entityType)) {
@@ -809,8 +1220,10 @@ class CloudSyncService {
         await txn.insert('plan_keys', {
           'plan_id': remote.localId,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      } else if (remote.localId != '${payload["plan_id"]}:${payload["day"]}') {
-        throw const FormatException('打卡记录标识不匹配');
+      } else {
+        if (remote.localId != '${payload["plan_id"]}:${payload["day"]}') {
+          throw const FormatException('打卡记录标识不匹配');
+        }
       }
     }
     final tagIds = payload.remove('tag_ids');
@@ -821,6 +1234,8 @@ class CloudSyncService {
       executor: txn,
     );
 
+    String? createdAbsolute;
+    var cleanupQueued = false;
     if (remote.entityType == _fileItem) {
       final existing = await txn.query(
         'file_items',
@@ -837,23 +1252,41 @@ class CloudSyncService {
           : '';
       payload['local_path'] = existingLocalPath;
       payload['markdown_path'] = existingMarkdownPath;
-      if (markdownContent is String && markdownContent.isNotEmpty) {
-        final markdownPath = await _writeSyncedFileItemMarkdown(
+      if (markdownContent is String) {
+        final kind = '${payload['kind'] ?? ''}';
+        final written = await _writeSyncedFileItemMarkdown(
           localId: remote.localId,
-          kind: '${payload['kind'] ?? ''}',
+          kind: kind,
           existingMarkdownPath: existingMarkdownPath,
           content: markdownContent,
+          basePath: basePath,
         );
-        payload['markdown_path'] = markdownPath;
-        if ('${payload['kind'] ?? ''}' == 'text' && existingLocalPath.isEmpty) {
-          payload['local_path'] = markdownPath;
+        createdAbsolute = written.absolutePath;
+        onFileCreated?.call(createdAbsolute);
+        payload['markdown_path'] = written.storedPath;
+        if (kind == 'text' &&
+            (existingLocalPath.isEmpty ||
+                existingLocalPath == existingMarkdownPath)) {
+          payload['local_path'] = written.storedPath;
         }
         if ((payload['size_bytes'] as Object?) == null ||
             '${payload['size_bytes']}'.isEmpty ||
             '${payload['size_bytes']}' == '0') {
-          payload['size_bytes'] = await File(markdownPath).length();
+          payload['size_bytes'] = await File(written.absolutePath).length();
+        }
+        if (existingMarkdownPath.isNotEmpty &&
+            existingMarkdownPath != written.storedPath) {
+          await ManagedFileCleanup.enqueue(txn, [
+            existingMarkdownPath,
+          ], timestamp: DateTime.now().toUtc().toIso8601String());
+          cleanupQueued = true;
         }
       }
+      final columns = await _tableColumns(txn, spec.table);
+      payload.removeWhere((key, _) => !columns.contains(key));
+    } else if (remote.entityType == _todoItem) {
+      final columns = await _tableColumns(txn, spec.table);
+      payload.removeWhere((key, _) => !columns.contains(key));
     }
 
     await txn.insert(
@@ -877,28 +1310,49 @@ class CloudSyncService {
       }
       await batch.commit(noResult: true);
     }
+    return _ApplyOutcome.applied(true, cleanupQueued: cleanupQueued);
   }
 
-  Future<String> _writeSyncedFileItemMarkdown({
+  Future<Set<String>> _tableColumns(DatabaseExecutor db, String table) async {
+    final rows = await db.rawQuery('PRAGMA table_info($table)');
+    return {
+      for (final row in rows)
+        if (row['name'] is String) row['name'] as String,
+    };
+  }
+
+  Future<_WrittenMarkdown> _writeSyncedFileItemMarkdown({
     required String localId,
     required String kind,
     required String existingMarkdownPath,
     required String content,
+    required String basePath,
   }) async {
-    final path = existingMarkdownPath.trim().isNotEmpty
-        ? existingMarkdownPath.trim()
-        : p.join(
-            (await _ensureKnowledgeDirectory(
-              _markdownDirectoryForKind(kind),
-            )).path,
-            '$localId.md',
-          );
-    final file = File(path);
-    if (!await file.parent.exists()) {
-      await file.parent.create(recursive: true);
+    final knowledgeRoot = p.normalize(
+      p.join(basePath, ManagedFilePaths.knowledgeDirName),
+    );
+    String? directoryPath;
+    if (existingMarkdownPath.trim().isNotEmpty) {
+      final existingAbsolute = ManagedFilePaths.resolve(
+        existingMarkdownPath.trim(),
+        basePath,
+      );
+      if (p.isWithin(knowledgeRoot, p.normalize(existingAbsolute))) {
+        directoryPath = p.dirname(existingAbsolute);
+      }
     }
+    directoryPath ??= p.join(knowledgeRoot, _markdownDirectoryForKind(kind));
+    final directory = Directory(directoryPath);
+    if (!await directory.exists()) {
+      await directory.create(recursive: true);
+    }
+    final unique = DateTime.now().microsecondsSinceEpoch;
+    final file = File(p.join(directory.path, '$localId-$unique.md'));
     await file.writeAsString(content, flush: true);
-    return file.path;
+    return _WrittenMarkdown(
+      absolutePath: file.path,
+      storedPath: ManagedFilePaths.encode(file.path, basePath),
+    );
   }
 
   String _markdownDirectoryForKind(String kind) {
@@ -906,15 +1360,6 @@ class CloudSyncService {
       return 'web_markdown';
     }
     return 'text';
-  }
-
-  Future<Directory> _ensureKnowledgeDirectory(String child) async {
-    final base = await getApplicationSupportDirectory();
-    final directory = Directory(p.join(base.path, 'knowledge', child));
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-    return directory;
   }
 
   Future<void> _normalizeTodoSortOrder() async {
@@ -1028,6 +1473,23 @@ class _SyncRecord {
 
   String get key => '$entityType:$localId';
   DateTime get changedAt => deletedAt ?? updatedAt;
+}
+
+class _ApplyOutcome {
+  const _ApplyOutcome.applied(this.applied, {this.cleanupQueued = false});
+
+  final bool applied;
+  final bool cleanupQueued;
+}
+
+class _WrittenMarkdown {
+  const _WrittenMarkdown({
+    required this.absolutePath,
+    required this.storedPath,
+  });
+
+  final String absolutePath;
+  final String storedPath;
 }
 
 class _PushJob {

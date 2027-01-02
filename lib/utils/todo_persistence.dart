@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/todo_item.dart';
+import 'app_maintenance.dart';
 import 'cloud_sync_service.dart';
 import 'local_database.dart';
 
@@ -12,136 +13,151 @@ class TodoPersistenceService {
     'system-play': _SeedTodo('Leisure', 0xFFB66A4B, 2),
   };
 
-  Future<List<TodoItem>> loadActiveTodos() async {
-    await _ensureSeedTodos();
-    await _normalizeSortOrder();
-    return _loadTodos(archived: false);
+  Future<List<TodoItem>> loadActiveTodos() {
+    return AppMaintenance.guardWrite(() async {
+      await _ensureSeedTodos();
+      await _normalizeSortOrder();
+      return _loadTodos(archived: false);
+    });
   }
 
-  Future<List<TodoItem>> loadArchivedTodos() async {
-    await _ensureSeedTodos();
-    await _normalizeSortOrder();
-    return _loadTodos(archived: true);
+  Future<List<TodoItem>> loadArchivedTodos() {
+    return AppMaintenance.guardWrite(() async {
+      await _ensureSeedTodos();
+      await _normalizeSortOrder();
+      return _loadTodos(archived: true);
+    });
   }
 
-  Future<List<TodoItem>> loadAvailableTagTodos() async {
-    await _ensureSeedTodos();
-    await _normalizeSortOrder();
-    return _loadTodos(archived: false);
+  Future<List<TodoItem>> loadAvailableTagTodos() {
+    return AppMaintenance.guardWrite(() async {
+      await _ensureSeedTodos();
+      await _normalizeSortOrder();
+      return _loadTodos(archived: false);
+    });
   }
 
   Future<void> createTodo({
     required String title,
     int colorValue = 0xFF2F5D50,
-  }) async {
-    final db = await LocalDatabase.instance.database;
-    final rows = await db.rawQuery(
-      'SELECT COALESCE(MAX(sort_order), -1) AS max_sort_order FROM todo_items',
-    );
-    final nextSortOrder = _asInt(rows.first['max_sort_order']) + 1;
-    final now = DateTime.now().toIso8601String();
-    await db.insert('todo_items', {
-      'id': DateTime.now().microsecondsSinceEpoch.toString(),
-      'title': title,
-      'metric_type': 'duration',
-      'progress_value': 0,
-      'is_system': 0,
-      'color_value': colorValue,
-      'sort_order': nextSortOrder,
-      'created_at': now,
-      'updated_at': now,
-      'archived_at': null,
-    });
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> updateTodoTitle({
-    required String id,
-    required String title,
-  }) async {
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'todo_items',
-      {'title': title, 'updated_at': DateTime.now().toIso8601String()},
-      where: 'id = ? AND is_system = 0',
-      whereArgs: [id],
-    );
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> updateTodoColor({
-    required String id,
-    required int colorValue,
-  }) async {
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'todo_items',
-      {
-        'color_value': colorValue,
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    CloudSyncService.instance.scheduleSync();
-  }
-
-  Future<void> updateTodoOrder(List<String> orderedIds) async {
-    final db = await LocalDatabase.instance.database;
-    final batch = db.batch();
-    final now = DateTime.now().toIso8601String();
-    for (var index = 0; index < orderedIds.length; index++) {
-      batch.update(
-        'todo_items',
-        {'sort_order': index, 'updated_at': now},
-        where: 'id = ?',
-        whereArgs: [orderedIds[index]],
+  }) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      final rows = await db.rawQuery(
+        'SELECT COALESCE(MAX(sort_order), -1) AS max_sort_order FROM todo_items',
       );
-    }
-    await batch.commit(noResult: true);
-    CloudSyncService.instance.scheduleSync();
+      final nextSortOrder = _asInt(rows.first['max_sort_order']) + 1;
+      final now = DateTime.now().toIso8601String();
+      await db.insert('todo_items', {
+        'id': DateTime.now().microsecondsSinceEpoch.toString(),
+        'title': title,
+        'metric_type': 'duration',
+        'progress_value': 0,
+        'is_system': 0,
+        'color_value': colorValue,
+        'sort_order': nextSortOrder,
+        'created_at': now,
+        'updated_at': now,
+        'archived_at': null,
+      });
+      CloudSyncService.instance.scheduleSync();
+    });
   }
 
-  Future<Map<String, Color>> loadTodoColorMap() async {
-    await _ensureSeedTodos();
-    final db = await LocalDatabase.instance.database;
-    final rows = await db.query('todo_items', columns: ['id', 'color_value']);
-    return {
-      for (final row in rows)
-        row['id'] as String: Color(_asInt(row['color_value'])),
-    };
+  Future<void> updateTodoTitle({required String id, required String title}) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      await db.update(
+        'todo_items',
+        {'title': title, 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ? AND is_system = 0',
+        whereArgs: [id],
+      );
+      CloudSyncService.instance.scheduleSync();
+    });
   }
 
-  Future<void> archiveTodo(String id) async {
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'todo_items',
-      {
-        'archived_at': DateTime.now().toIso8601String(),
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ? AND is_system = 0',
-      whereArgs: [id],
-    );
-    CloudSyncService.instance.scheduleSync();
+  Future<void> updateTodoColor({required String id, required int colorValue}) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      await db.update(
+        'todo_items',
+        {
+          'color_value': colorValue,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      CloudSyncService.instance.scheduleSync();
+    });
   }
 
-  Future<void> restoreTodo(String id) async {
-    final db = await LocalDatabase.instance.database;
-    await db.update(
-      'todo_items',
-      {'archived_at': null, 'updated_at': DateTime.now().toIso8601String()},
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    CloudSyncService.instance.scheduleSync();
+  Future<void> updateTodoOrder(List<String> orderedIds) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      final batch = db.batch();
+      final now = DateTime.now().toIso8601String();
+      for (var index = 0; index < orderedIds.length; index++) {
+        batch.update(
+          'todo_items',
+          {'sort_order': index, 'updated_at': now},
+          where: 'id = ?',
+          whereArgs: [orderedIds[index]],
+        );
+      }
+      await batch.commit(noResult: true);
+      CloudSyncService.instance.scheduleSync();
+    });
   }
 
-  Future<TodoItem?> findTodoById(String id) async {
-    await _ensureSeedTodos();
-    final db = await LocalDatabase.instance.database;
-    final rows = await db.rawQuery(
-      '''
+  Future<Map<String, Color>> loadTodoColorMap() {
+    return AppMaintenance.guardWrite(() async {
+      await _ensureSeedTodos();
+      final db = await LocalDatabase.instance.database;
+      final rows = await db.query('todo_items', columns: ['id', 'color_value']);
+      return {
+        for (final row in rows)
+          row['id'] as String: Color(_asInt(row['color_value'])),
+      };
+    });
+  }
+
+  Future<void> archiveTodo(String id) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      await db.update(
+        'todo_items',
+        {
+          'archived_at': DateTime.now().toIso8601String(),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ? AND is_system = 0',
+        whereArgs: [id],
+      );
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<void> restoreTodo(String id) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      await db.update(
+        'todo_items',
+        {'archived_at': null, 'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      CloudSyncService.instance.scheduleSync();
+    });
+  }
+
+  Future<TodoItem?> findTodoById(String id) {
+    return AppMaintenance.guardWrite(() async {
+      await _ensureSeedTodos();
+      final db = await LocalDatabase.instance.database;
+      final rows = await db.rawQuery(
+        '''
       SELECT
         t.id,
         t.title,
@@ -164,12 +180,13 @@ class TodoPersistenceService {
       WHERE t.id = ?
       GROUP BY t.id, t.title, t.is_system, t.created_at, t.archived_at
       ''',
-      [id],
-    );
-    if (rows.isEmpty) {
-      return null;
-    }
-    return _mapRow(rows.first);
+        [id],
+      );
+      if (rows.isEmpty) {
+        return null;
+      }
+      return _mapRow(rows.first);
+    });
   }
 
   Future<List<TodoItem>> _loadTodos({required bool archived}) async {

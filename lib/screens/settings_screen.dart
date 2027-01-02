@@ -1,5 +1,6 @@
 import 'dart:io' show Platform;
 import '../widgets/bedtime_settings.dart';
+import '../widgets/notification_settings.dart';
 import '../features/files/presentation/ocr_controls.dart';
 import '../widgets/miuix_controls.dart';
 import 'dart:async';
@@ -479,6 +480,17 @@ class _SettingsScreenState extends State<_SettingsPage> {
       ),
     ),
   );
+  List<Widget> _notificationPanels() => [
+    if (Platform.isAndroid || Platform.isMacOS) ...[
+      const SizedBox(height: 12),
+      const NotificationSettings(),
+    ],
+    if (Platform.isAndroid) ...[
+      const SizedBox(height: 12),
+      const BedtimeSettings(),
+    ],
+  ];
+
   Widget _appearancePanel() => AppPanel(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -827,10 +839,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
           ),
           const SizedBox(height: AppTheme.space3),
           _appearancePanel(),
-          if (Platform.isAndroid) ...[
-            const SizedBox(height: 12),
-            const BedtimeSettings(),
-          ],
+          ..._notificationPanels(),
           const SizedBox(height: 12),
           _buildDataBackupPanel(),
         ],
@@ -1134,10 +1143,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
                   ),
                   const SizedBox(height: 12),
                   _appearancePanel(),
-                  if (Platform.isAndroid) ...[
-                    const SizedBox(height: 12),
-                    const BedtimeSettings(),
-                  ],
+                  ..._notificationPanels(),
                   const SizedBox(height: 12),
                   _buildDataBackupPanel(),
                   const SizedBox(height: 12),

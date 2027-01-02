@@ -189,9 +189,9 @@ class _BedtimeSettingsState extends State<BedtimeSettings> {
                       '就寝は翌日です。',
                     ),
                   l.ui(
-                    '距离睡觉 3、2、1 小时分别变黄、橙、橙红并发送提醒；点击通知可编辑常驻便签。长按桌面可添加倒计时小部件，超时红色正计时至换日时间。',
-                    '3, 2 and 1 hour before bed the countdown turns yellow, orange and orange-red with reminders. Tap a reminder to edit a pinned note.',
-                    '就寝3・2・1時間前に黄・オレンジ・橙赤になり通知します。通知をタップすると常駐メモを編集できます。',
+                    '长按桌面可添加小部件。睡前 3、2、1 小时分别变黄、橙、橙红，超时后红色正计时至换日。关闭睡前通知不影响计时。开启时可点击提醒编辑常驻便签。',
+                    'The widget turns yellow, orange and orange-red 3, 2 and 1 hour before bed. Muting bedtime notifications keeps the timer running. Tap a reminder to edit the pinned note.',
+                    '就寝3・2・1時間前に黄・オレンジ・橙赤に変わります。就寝前の通知をオフにしても計時は続きます。通知をタップすると常駐メモを編集できます。',
                   ),
                 ].join(' '),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(

@@ -15,5 +15,8 @@
     <string name="bedtime_note_save">保存して常駐</string>
     <string name="bedtime_note_turned_off">常駐通知を停止しました</string>
     <string name="bedtime_note_saved">指定した時刻まで常駐します</string>
+    <string name="bedtime_note_muted">メモを保存しました。就寝前の通知はオフです。</string>
+    <string name="bedtime_note_paused">就寝前の通知はオフです。終了時刻までにオンにすると、保存したメモが表示されます。</string>
+    <string name="bedtime_note_save_only">保存</string>
     <string name="bedtime_note_empty">タップして編集</string>
 </resources>

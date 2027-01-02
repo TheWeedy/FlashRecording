@@ -26,11 +26,21 @@ import 'utils/app_localizations.dart';
 import 'utils/app_preferences_service.dart';
 import 'utils/cloud_sync_service.dart';
 import 'utils/notification_service.dart';
+import 'utils/managed_file_cleanup.dart';
 import 'utils/persistence.dart';
 import 'widgets/page_fab.dart';
 import 'widgets/responsive_scaffold.dart';
 
 const _welcomeSeenKey = 'welcome_seen_v3';
+
+// Entry point for Android's persisted share job, not the interactive app.
+@pragma('vm:entry-point')
+void parseSharedDocument() {
+  WidgetsFlutterBinding.ensureInitialized();
+  const MethodChannel(
+    'recordmytime/document_parser',
+  ).setMethodCallHandler(FileLibraryService().parseDocument);
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -284,6 +294,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
+    unawaited(ManagedFileCleanup.drain().catchError((_) {}));
     await _loadEvents();
     if (Platform.isMacOS) {
       unawaited(MatrixWidgetBridge.refresh());

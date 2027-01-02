@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../utils/app_maintenance.dart';
 import '../../utils/local_database.dart';
 import '../../utils/deleted_record_service.dart';
 import 'planner_schema.dart';
@@ -152,8 +153,12 @@ class PlanEntry {
 }
 
 class PlanStore {
-  static Future<List<PlanEntry>> load() async =>
-      (await LocalDatabase.instance.database).transaction(read);
+  static Future<List<PlanEntry>> load() {
+    return AppMaintenance.guardWrite(
+      () async => (await LocalDatabase.instance.database).transaction(read),
+    );
+  }
+
   static Future<List<PlanEntry>> read(DatabaseExecutor db) async {
     final rows = await db.rawQuery(
       'SELECT k.id, d.id AS uid,d.body FROM plan_definitions d JOIN plan_keys k ON k.plan_id=d.id ORDER BY k.id',
@@ -172,10 +177,12 @@ class PlanStore {
     ];
   }
 
-  static Future<void> save(PlanEntry e) async {
-    final db = await LocalDatabase.instance.database;
-    e.id = await db.transaction((t) => write(t, e));
-    e.baseline = jsonDecode(jsonEncode(e.data));
+  static Future<void> save(PlanEntry e) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      e.id = await db.transaction((t) => write(t, e));
+      e.baseline = jsonDecode(jsonEncode(e.data));
+    });
   }
 
   static Future<int> write(DatabaseExecutor t, PlanEntry e) async {
@@ -260,27 +267,29 @@ class PlanStore {
     );
   }
 
-  static Future<void> remove(int id) async {
-    final db = await LocalDatabase.instance.database;
-    await db.transaction((t) async {
-      final keys = await t.query('plan_keys', where: 'id=?', whereArgs: [id]);
-      if (keys.isEmpty) return;
-      final uid = keys.single['plan_id'] as String, stamp = planTimestamp();
-      for (final l in await t.query(
-        'plan_checkins',
-        columns: ['id'],
-        where: 'plan_id=?',
-        whereArgs: [uid],
-      )) {
-        await tombstone(
-          t,
-          planCheckins,
+  static Future<void> remove(int id) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      await db.transaction((t) async {
+        final keys = await t.query('plan_keys', where: 'id=?', whereArgs: [id]);
+        if (keys.isEmpty) return;
+        final uid = keys.single['plan_id'] as String, stamp = planTimestamp();
+        for (final l in await t.query(
           'plan_checkins',
-          l['id'] as String,
-          stamp,
-        );
-      }
-      await tombstone(t, planDefinitions, 'plan_definitions', uid, stamp);
+          columns: ['id'],
+          where: 'plan_id=?',
+          whereArgs: [uid],
+        )) {
+          await tombstone(
+            t,
+            planCheckins,
+            'plan_checkins',
+            l['id'] as String,
+            stamp,
+          );
+        }
+        await tombstone(t, planDefinitions, 'plan_definitions', uid, stamp);
+      });
     });
   }
 }

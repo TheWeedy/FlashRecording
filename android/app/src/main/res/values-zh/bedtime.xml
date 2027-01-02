@@ -15,5 +15,8 @@
     <string name="bedtime_note_save">保存并常驻</string>
     <string name="bedtime_note_turned_off">已关闭睡前常驻提醒</string>
     <string name="bedtime_note_saved">已保存，将常驻到设定截止时间</string>
+    <string name="bedtime_note_muted">便签已保存，睡前通知已关闭</string>
+    <string name="bedtime_note_paused">睡前通知已关闭。保存后，在截止时间前开启睡前通知即可显示便签。</string>
+    <string name="bedtime_note_save_only">保存</string>
     <string name="bedtime_note_empty">点击填写睡前计划</string>
 </resources>

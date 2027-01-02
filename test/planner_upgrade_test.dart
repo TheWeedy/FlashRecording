@@ -1,6 +1,7 @@
 import 'package:recordmytime/utils/local_database.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:recordmytime/features/planner/entry_views.dart';
 import 'package:recordmytime/features/planner/matrix_view.dart';
@@ -337,8 +338,13 @@ void main() {
       databaseFactory = databaseFactoryFfiNoIsolate;
       final folder = await Directory.systemTemp.createTemp('planner_isolated');
       await databaseFactory.setDatabasesPath(folder.path);
+      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathChannel, (_) async => folder.path);
       await PlanStore.save(h);
       addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathChannel, null);
         await (await LocalDatabase.instance.database).close();
         await folder.delete(recursive: true);
       });

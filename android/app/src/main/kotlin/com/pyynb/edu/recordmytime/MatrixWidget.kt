@@ -32,6 +32,7 @@ class MatrixWidget : AppWidgetProvider() {
         fun prefs(c:Context) = c.getSharedPreferences("matrix_widgets",Context.MODE_PRIVATE)
         private data class Task(val id:Int,val q:Int,val title:String,val done:Boolean,val pin:Boolean,val due:String)
         private fun tasks(c:Context): List<Task> {
+            if (ShareOcrStore.restorePending(c)) return emptyList()
             val file = c.getDatabasePath("record_my_time.db")
             if(!file.exists()) return emptyList()
             return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->

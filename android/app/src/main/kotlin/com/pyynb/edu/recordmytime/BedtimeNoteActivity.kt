@@ -82,8 +82,10 @@ class BedtimeNoteActivity : Activity() {
         }
         card.addView(title)
 
+        val notificationsOn = NotificationPreferences.bedtime(applicationContext)
         val subtitle = TextView(this).apply {
-            text = getString(R.string.bedtime_note_subtitle)
+            text = getString(if (notificationsOn) R.string.bedtime_note_subtitle
+                else R.string.bedtime_note_paused)
             textSize = 13f
             setTextColor(Color.parseColor("#CBC9FF"))
             setPadding(0, dp(6), 0, dp(14))
@@ -147,7 +149,8 @@ class BedtimeNoteActivity : Activity() {
             }
         }
         val saveButton = Button(this).apply {
-            text = getString(R.string.bedtime_note_save)
+            text = getString(if (notificationsOn) R.string.bedtime_note_save
+                else R.string.bedtime_note_save_only)
             textSize = 14f
             setTextColor(Color.WHITE)
             background = bg("#6C63FF", 10)
@@ -156,7 +159,9 @@ class BedtimeNoteActivity : Activity() {
                 val resolved = if (endEpoch > nowMs) endEpoch else BedtimeRules.resolveEndEpoch(nowMs, endMinute)
                 endEpoch = resolved
                 BedtimeReminder.setNote(applicationContext, editText.text.toString().trim(), endMinute, resolved, true)
-                Toast.makeText(applicationContext, R.string.bedtime_note_saved, Toast.LENGTH_SHORT).show()
+                val message = if (NotificationPreferences.bedtime(applicationContext))
+                    R.string.bedtime_note_saved else R.string.bedtime_note_muted
+                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
                 finish()
             }
         }

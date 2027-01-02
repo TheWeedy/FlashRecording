@@ -322,7 +322,7 @@ class TodoScreenState extends State<TodoScreen>
   }
 
   Future<void> _sendReminder(TodoItem item) async {
-    final shown = await NotificationService.instance.showTodoReminder(
+    final result = await NotificationService.instance.showTodoReminder(
       id: item.id.hashCode,
       title: context.l10n.reminderTitle(item.title),
       body: 'A small nudge to add one more signal today.',
@@ -330,12 +330,22 @@ class TodoScreenState extends State<TodoScreen>
     if (!mounted) {
       return;
     }
-    if (!shown) {
+    if (result == TaskReminderResult.permissionDenied) {
       await _showNotificationSettingsPrompt();
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(context.l10n.reminderSent(item.title))),
+      SnackBar(
+        content: Text(
+          result == TaskReminderResult.muted
+              ? context.l10n.ui(
+                  '任务提醒已关闭，可在「设置 → 通知」中开启',
+                  'Task reminders are off. Enable them in Settings → Notifications.',
+                  'タスクの通知は「設定 → 通知」で有効にできます。',
+                )
+              : context.l10n.reminderSent(item.title),
+        ),
+      ),
     );
   }
 

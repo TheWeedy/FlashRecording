@@ -24,14 +24,24 @@ class BedtimeReminder : BroadcastReceiver() {
 
         private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-        fun schedule(c: Context) {
-            val now = ZonedDateTime.now()
-            val bedtime = BedtimeWidget.times(c).last()
+        fun schedule(c: Context, restoreNote: Boolean = false) {
             val alarm = c.getSystemService(AlarmManager::class.java) ?: return
-            for (slot in BedtimeRules.reminderSlots(now, bedtime)) {
-                val pending = reminderPending(c, slot.hours)
-                atExactOrFallback(alarm, slot.triggerAt.toInstant().toEpochMilli(), pending)
+            val enabled = NotificationPreferences.bedtime(c)
+            if (enabled) {
+                val bedtime = BedtimeWidget.times(c).last()
+                for (slot in BedtimeRules.reminderSlots(ZonedDateTime.now(), bedtime)) {
+                    val pending = reminderPending(c, slot.hours)
+                    atExactOrFallback(alarm, slot.triggerAt.toInstant().toEpochMilli(), pending)
+                }
+            } else {
+                val nm = c.getSystemService(NotificationManager::class.java)
+                for (hours in 1..3) {
+                    alarm.cancel(reminderPending(c, hours))
+                    nm?.cancel(6500 + hours)
+                }
+                nm?.cancel(NOTE_NOTIFICATION_ID)
             }
+            // A muted note still expires at its original cutoff.
             val p = prefs(c)
             if (p.getBoolean("note_active", false)) {
                 val endEpoch = p.getLong("note_end_epoch", 0L)
@@ -39,6 +49,7 @@ class BedtimeReminder : BroadcastReceiver() {
                     expireNote(c)
                 } else {
                     atExactOrFallback(alarm, endEpoch, noteExpirePending(c))
+                    if (enabled && restoreNote) showNoteNotification(c)
                 }
             } else {
                 alarm.cancel(noteExpirePending(c))
@@ -127,6 +138,7 @@ class BedtimeReminder : BroadcastReceiver() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
         private fun showReminderNotification(c: Context, hours: Int) {
+            if (!NotificationPreferences.bedtime(c)) return
             val nm = c.getSystemService(NotificationManager::class.java) ?: return
             ensureChannels(c, nm)
             val text = c.getString(R.string.bedtime_reminder_text, hours)
@@ -154,6 +166,7 @@ class BedtimeReminder : BroadcastReceiver() {
         }
 
         fun showNoteNotification(c: Context) {
+            if (!NotificationPreferences.bedtime(c)) return
             val nm = c.getSystemService(NotificationManager::class.java) ?: return
             ensureChannels(c, nm)
             val text = noteText(c).trim().ifEmpty { c.getString(R.string.bedtime_note_empty) }
@@ -193,7 +206,7 @@ class BedtimeReminder : BroadcastReceiver() {
             ACTION_NOTE_EXPIRE -> expireNote(context)
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_MY_PACKAGE_REPLACED ->
-                schedule(context)
+                schedule(context, restoreNote = intent.action == Intent.ACTION_BOOT_COMPLETED)
         }
     }
 }

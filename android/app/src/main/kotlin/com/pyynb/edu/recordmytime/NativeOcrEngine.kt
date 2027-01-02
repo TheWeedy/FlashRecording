@@ -62,17 +62,6 @@ class NativeOcrEngine {
         val hasText: Boolean get() = parts.isNotEmpty()
     }
 
-    data class PdfResult(
-        val pageSections: List<String>,
-        val plainParts: List<String>,
-        val pageCount: Int,
-        val failures: List<String>,
-        val width: Int,
-        val height: Int,
-    ) {
-        val hasText: Boolean get() = plainParts.isNotEmpty()
-    }
-
     fun close() {
         runCatching { chinese.close() }
         runCatching { latin.close() }
@@ -276,67 +265,41 @@ class NativeOcrEngine {
         }
     }
 
-    fun recognizePdf(file: File, isCancelled: () -> Boolean): PdfResult {
-        val sections = mutableListOf<String>()
-        val plainParts = mutableListOf<String>()
-        val failures = mutableListOf<String>()
-        var pageCount = 0
-        var width = 0
-        var height = 0
-        val pfd = try {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        } catch (e: Exception) {
-            throw OcrTransientException("Cannot open PDF", e)
+    internal fun recognizePdf(file: File, pages: List<String>, isCancelled: () -> Boolean): PdfPages {
+        val checkCancelled = { if (isCancelled()) throw OcrCancelledException() }
+        if (pages.isNotEmpty() && pages.all { it.isNotBlank() }) {
+            return PdfPages.collect(pages.size, pages, checkCancelled) { error("No scan needed") }
         }
-        pfd.use { fd ->
-            val renderer = try {
-                PdfRenderer(fd)
-            } catch (e: Exception) {
-                throw OcrTransientException("Cannot render PDF", e)
-            }
-            renderer.use { pdf ->
-                pageCount = pdf.pageCount
-                if (pageCount == 0) throw OcrTransientException("PDF has no pages")
-                val maxPages = min(pageCount, 60)
-                for (number in 1..maxPages) {
-                    if (isCancelled()) throw OcrCancelledException()
-                    val page = pdf.openPage(number)
-                    var bmp: Bitmap? = null
+        val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try {
+            PdfRenderer(fd) // takes ownership of fd on success
+        } catch (error: Exception) {
+            fd.close()
+            throw OcrTransientException("Cannot render PDF", error)
+        }
+        val result = renderer.use { pdf ->
+            PdfPages.collect(pdf.pageCount, pages, checkCancelled) { index ->
+                pdf.openPage(index).use { page ->
+                    val w = page.width.toDouble()
+                    val h = page.height.toDouble()
+                    val scale = min(4.0, min(3600.0 / max(w, h), sqrt(9000000.0 / (w * h))))
+                    val bitmap = Bitmap.createBitmap(
+                        max(1, (w * scale).roundToInt()), max(1, (h * scale).roundToInt()), Bitmap.Config.ARGB_8888,
+                    )
                     try {
-                        val scale = pdfRenderScale(page.width, page.height)
-                        width = max(1, (page.width * scale).roundToInt())
-                        height = max(1, (page.height * scale).roundToInt())
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         Canvas(bitmap).drawColor(Color.WHITE)
-                        bmp = bitmap
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        val result = recognizeBitmap(bitmap)
-                        val text = result.parts.joinToString("\n\n").trim()
-                        val body = if (result.hasText) text else "No text was recognized on this page."
-                        sections.add("## Page $number\n\n$body")
-                        if (result.hasText) plainParts.add(text)
-                    } catch (e: OcrCancelledException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failures.add("page $number: ${e.javaClass.simpleName}")
-                        sections.add("## Page $number\n\nText recognition failed on this page.")
+                        recognizeBitmap(bitmap).parts.joinToString("\n\n")
                     } finally {
-                        runCatching { page.close() }
-                        bmp?.recycle()
+                        bitmap.recycle()
                     }
                 }
             }
         }
-        if (plainParts.isEmpty() && failures.isNotEmpty()) {
-            throw OcrTransientException("PDF OCR failed: ${failures.first()}")
+        if (!result.hasText && result.failures.isNotEmpty()) {
+            throw OcrTransientException("PDF OCR failed: ${result.failures.first()}")
         }
-        return PdfResult(sections, plainParts, pageCount, failures, width, height)
-    }
-
-    private fun pdfRenderScale(width: Int, height: Int): Double {
-        if (width <= 0 || height <= 0) return 2.0
-        return min(4.0, min(3600.0 / max(width, height), sqrt(9000000.0 / (width.toDouble() * height))))
-            .coerceAtLeast(1.5)
+        return result
     }
 
     private fun decodeUpright(file: File): Bitmap? {
@@ -547,7 +510,7 @@ $body
             return Triple(md, heading, preview(plain))
         }
 
-        fun pdfMarkdown(result: PdfResult, originalTitle: String, filePath: String): Triple<String, String, String> {
+        internal fun pdfMarkdown(result: PdfPages, originalTitle: String, filePath: String): Triple<String, String, String> {
             val body = if (result.pageSections.isEmpty()) "No text was recognized in this PDF." else result.pageSections.joinToString("\n\n")
             val failureBlock = if (result.failures.isEmpty()) "" else "\n\n> OCR warnings: ${result.failures.joinToString(" | ")}"
             val plain = if (result.hasText) result.plainParts.joinToString("\n\n") else body
@@ -557,7 +520,7 @@ title: ${quote(originalTitle)}
 source_file: ${quote(filePath)}
 captured_at: ${isoNow()}
 page_count: ${result.pageCount}
-pdf_capture_mode: page_image_ocr
+pdf_capture_mode: ${result.mode}
 ocr_status: ${if (result.hasText) "recognized" else "empty"}
 scripts: [chinese, latin]
 tags: []
@@ -566,7 +529,7 @@ tags: []
 # $originalTitle
 
 $body$failureBlock
-"""
+""".trimStart()
             return Triple(md, originalTitle, preview(plain))
         }
     }

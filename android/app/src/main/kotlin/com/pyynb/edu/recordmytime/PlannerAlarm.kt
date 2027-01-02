@@ -15,17 +15,38 @@ class PlannerAlarm: BroadcastReceiver() {
         private fun pending(c:Context,id:Int,day:String?=null,snooze:Boolean=false)=PendingIntent.getBroadcast(c,id,
             Intent(c,PlannerAlarm::class.java).setAction(FIRE).setData(Uri.parse(if(snooze)"planner://later/$id" else "planner://reminder/$id")).putExtra("day",day),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        fun update(c:Context,id:Int,raw:String?):Boolean {
-            val key=id.toString()
+        private fun cancelAlarms(c:Context,id:Int) {
             val a=c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             a.cancel(pending(c,id))
             a.cancel(pending(c,id,snooze=true))
+        }
+        fun refresh(c: Context) {
+            // Keep the rules, including edits made while muted. Only alarms
+            // and snoozes are transient; never replay reminders in the past.
+            val enabled = NotificationPreferences.planner(c)
+            for ((key, raw) in prefs(c).all) {
+                val id = key.toIntOrNull() ?: continue
+                if (!enabled) cancelAlarms(c, id)
+                else if (raw is String) schedule(c, id, JSONObject(raw))
+            }
+            if (!enabled) {
+                // Fired one-shot matrix alarms no longer have a rule.
+                val nm = c.getSystemService(NotificationManager::class.java) ?: return
+                for (notice in nm.activeNotifications) {
+                    if (notice.tag == "planner") nm.cancel("planner", notice.id)
+                }
+            }
+        }
+        fun update(c:Context,id:Int,raw:String?):Boolean {
+            val key=id.toString()
+            cancelAlarms(c,id)
             (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel("planner",id)
             if(raw==null){prefs(c).edit().remove(key).apply();return true}
             prefs(c).edit().putString(key,raw).apply()
             return schedule(c,id,JSONObject(raw))
         }
         fun later(c:Context,id:Int,day:String) {
+            check(NotificationPreferences.planner(c))
             check(prefs(c).contains(id.toString()))
             val alarm=c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val at=System.currentTimeMillis()+600000L
@@ -50,6 +71,7 @@ class PlannerAlarm: BroadcastReceiver() {
             return (0 until days.length()).any{days.getInt(it)==day.dayOfWeek.value}
         }
         private fun schedule(c:Context,id:Int,r:JSONObject):Boolean {
+            if (!NotificationPreferences.planner(c)) return true
             val now=ZonedDateTime.now()
             val time=LocalTime.ofSecondOfDay(r.getInt("reminder")*60L)
             val habit=r.getBoolean("habit")
@@ -81,9 +103,10 @@ class PlannerAlarm: BroadcastReceiver() {
     }
     override fun onReceive(c:Context,intent:Intent){
         if(intent.action!=FIRE){
-            prefs(c).all.forEach{(k,v)->if(v is String)schedule(c,k.toInt(),JSONObject(v))}
+            refresh(c)
             return
         }
+        if (!NotificationPreferences.planner(c)) return
         val id=intent.data?.lastPathSegment?.toIntOrNull()?:return
         val raw=prefs(c).getString(id.toString(),null)?:return
         val r=JSONObject(raw)

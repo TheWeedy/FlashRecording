@@ -38,7 +38,8 @@ class FileDetailScreen extends StatefulWidget {
   State<FileDetailScreen> createState() => _FileDetailScreenState();
 }
 
-class _FileDetailScreenState extends State<FileDetailScreen> {
+class _FileDetailScreenState extends State<FileDetailScreen>
+    with WidgetsBindingObserver {
   final FileLibraryService _service = FileLibraryService();
   late FileItem _item;
   StreamSubscription<String>? _sharedOcrSubscription;
@@ -60,13 +61,16 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   void initState() {
     super.initState();
     _item = widget.item;
-    if (_item.kind == FileItemKind.image || _item.kind == FileItemKind.pdf) {
+    if (_item.kind == FileItemKind.image ||
+        _item.kind == FileItemKind.pdf ||
+        _item.kind == FileItemKind.web) {
+      WidgetsBinding.instance.addObserver(this);
       _sharedOcrSubscription = FileLibraryService.sharedOcrUpdates.listen(
         _onSharedOcrUpdated,
       );
       if (_item.markdownPath.isEmpty && Platform.isAndroid) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          unawaited(_retryBackgroundOcr(silent: true));
+          if (mounted) unawaited(_onSharedOcrUpdated(_item.id));
         });
       }
     }
@@ -75,8 +79,16 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_sharedOcrSubscription?.cancel());
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _item.markdownPath.isEmpty) {
+      unawaited(_onSharedOcrUpdated(_item.id));
+    }
   }
 
   Future<void> _onSharedOcrUpdated(String id) async {
@@ -92,14 +104,14 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     await _reloadTextForItem(item);
   }
 
-  Future<void> _retryBackgroundOcr({bool silent = false}) async {
+  Future<void> _retryBackgroundOcr() async {
     try {
       await const MethodChannel(
         'recordmytime/native_share',
       ).invokeMethod<void>('retry', {'id': _item.id});
       final fresh = await _service.findById(_item.id);
       if (mounted && fresh != null) setState(() => _item = fresh);
-      if (!silent && mounted) {
+      if (mounted) {
         _showMessage(
           context.l10n.ui(
             '已加入后台识别队列，完成后自动更新。',
@@ -109,7 +121,6 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         );
       }
     } catch (_) {
-      if (silent) return;
       if (_item.kind == FileItemKind.image) {
         await _refreshImageOcr();
       } else if (_item.kind == FileItemKind.pdf) {
@@ -337,7 +348,13 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
             if (value == 'copy-url') {
               _copyUrl();
             } else if (value == 'update-markdown') {
-              _captureMarkdownFromLiveWeb();
+              if (_webMode == _WebViewMode.live) {
+                _captureMarkdownFromLiveWeb();
+              } else {
+                _runMarkdownRefresh(
+                  () => _service.refreshWebpageMarkdownFromNetwork(_item),
+                );
+              }
             } else if (value == 'update-pdf-markdown') {
               _runMarkdownRefresh(() => _service.refreshPdfMarkdown(_item));
             } else if (value == 'open') {
@@ -382,8 +399,8 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                 ),
               ),
             if (item.kind == FileItemKind.web &&
-                _webMode == _WebViewMode.live &&
-                _livePageLoaded &&
+                item.originalUrl.isNotEmpty &&
+                (_webMode == _WebViewMode.snapshot || _livePageLoaded) &&
                 !_isRefreshingMarkdown)
               PopupMenuItem(
                 value: 'update-markdown',
@@ -600,6 +617,43 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   Widget _buildTextBody() {
     if (_isLoadingText) {
       return const Center(child: CircularProgressIndicator());
+    }
+    if (_item.kind == FileItemKind.web && _item.markdownPath.isEmpty) {
+      final failed =
+          _item.plainTextPreview == FileLibraryService.sharedWebFailure;
+      final l = context.l10n;
+      return AppPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(_item.originalUrl),
+            const SizedBox(height: 12),
+            Text(
+              failed
+                  ? l.ui(
+                      '网页解析失败。可重试，或打开实时网页后更新 Markdown。',
+                      'Capture failed. Retry or open Live Web and update Markdown.',
+                      '取り込みに失敗しました。再試行するか、ライブ表示で Markdown を更新してください。',
+                    )
+                  : l.ui(
+                      '正在获取网页正文，也可以直接打开实时网页。',
+                      'Capturing the article. Live Web is available now.',
+                      '本文を取得中です。ライブ表示も利用できます。',
+                    ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: _isRefreshingMarkdown
+                  ? null
+                  : () => _runMarkdownRefresh(
+                      () => _service.refreshWebpageMarkdownFromNetwork(_item),
+                    ),
+              icon: const Icon(Icons.refresh),
+              label: Text(l.updateMarkdown),
+            ),
+          ],
+        ),
+      );
     }
     if (_item.markdownPath.isEmpty &&
         (_item.kind == FileItemKind.image || _item.kind == FileItemKind.pdf)) {
@@ -1350,6 +1404,7 @@ class _VideoPreview extends StatefulWidget {
 class _VideoPreviewState extends State<_VideoPreview> {
   VideoPlayerController? _controller;
   bool _failed = false;
+  bool _disposed = false;
 
   @override
   void initState() {
@@ -1358,10 +1413,10 @@ class _VideoPreviewState extends State<_VideoPreview> {
   }
 
   Future<void> _initialize() async {
+    final controller = VideoPlayerController.file(File(widget.path));
     try {
-      final controller = VideoPlayerController.file(File(widget.path));
       await controller.initialize();
-      if (!mounted) {
+      if (!mounted || _disposed) {
         await controller.dispose();
         return;
       }
@@ -1369,7 +1424,8 @@ class _VideoPreviewState extends State<_VideoPreview> {
         _controller = controller;
       });
     } catch (_) {
-      if (mounted) {
+      await controller.dispose();
+      if (mounted && !_disposed) {
         setState(() {
           _failed = true;
         });
@@ -1379,6 +1435,7 @@ class _VideoPreviewState extends State<_VideoPreview> {
 
   @override
   void dispose() {
+    _disposed = true;
     _controller?.dispose();
     super.dispose();
   }

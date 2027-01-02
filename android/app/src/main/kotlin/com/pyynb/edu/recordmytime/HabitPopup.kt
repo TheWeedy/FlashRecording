@@ -64,6 +64,7 @@ class HabitPopup : Activity() {
     private fun database()=SQLiteDatabase.openDatabase(getDatabasePath("record_my_time.db").path,null,
         SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
     private fun showCard(request:Intent){
+        if(ShareOcrStore.restorePending(this)){toast("正在恢复数据，请稍后重试");finish();return}
         val token=++generation
         journal?.dismiss()
         val id=request.getIntExtra("id",-1)
@@ -183,23 +184,29 @@ class HabitPopup : Activity() {
             .setPositiveButton("保存"){_,_->save(note.text.toString(),mood)}.show()
     }
     private fun write(id:Int,day:String,old:Record,note:String?,mood:Int?){
-        database().use{db->
-            db.beginTransaction()
-            try{
-                val current=read(db,id,day)
-                check(current.uid==old.uid && current.count==old.count && current.goal==old.goal && current.amount==old.amount && current.unit==old.unit && current.count<current.goal)
-                val log=current.log.put("count",current.next).put("unit",current.unit)
-                if(current.next==current.goal)log.put("target",current.goal)
-                if(note!=null)log.put("note",note) else if(!log.has("note"))log.put("note","")
-                if(mood!=null){if(mood<0)log.remove("mood") else log.put("mood",mood)}
-                val key="${current.uid}:$day"
-                db.delete("deleted_records","record_key=?",arrayOf("planner_checkin:$key"))
-                db.execSQL("INSERT OR REPLACE INTO plan_checkins(id,plan_id,day,body,updated_at) VALUES(?,?,?,?,?)",
-                    arrayOf(key,current.uid,day,log.toString(),stamp.format(Instant.now())))
-                db.setTransactionSuccessful()
-            }finally{db.endTransaction()}
+        check(!ShareOcrStore.restorePending(this)) { "正在恢复数据，请稍后重试" }
+        check(ShareOcrWriteGate.beginWrite()) { "正在恢复数据，请稍后重试" }
+        try {
+            database().use{db->
+                db.beginTransaction()
+                try{
+                    val current=read(db,id,day)
+                    check(current.uid==old.uid && current.count==old.count && current.goal==old.goal && current.amount==old.amount && current.unit==old.unit && current.count<current.goal)
+                    val log=current.log.put("count",current.next).put("unit",current.unit)
+                    if(current.next==current.goal)log.put("target",current.goal)
+                    if(note!=null)log.put("note",note) else if(!log.has("note"))log.put("note","")
+                    if(mood!=null){if(mood<0)log.remove("mood") else log.put("mood",mood)}
+                    val key="${current.uid}:$day"
+                    db.delete("deleted_records","record_key=?",arrayOf("planner_checkin:$key"))
+                    db.execSQL("INSERT OR REPLACE INTO plan_checkins(id,plan_id,day,body,updated_at) VALUES(?,?,?,?,?)",
+                        arrayOf(key,current.uid,day,log.toString(),stamp.format(Instant.now())))
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+            getSharedPreferences("popup_changes",MODE_PRIVATE).edit().putBoolean("changed",true).apply()
+            if(old.next==old.goal)runCatching{PlannerAlarm.completed(this,id,day)}
+        } finally {
+            ShareOcrWriteGate.endWrite()
         }
-        getSharedPreferences("popup_changes",MODE_PRIVATE).edit().putBoolean("changed",true).apply()
-        if(old.next==old.goal)runCatching{PlannerAlarm.completed(this,id,day)}
     }
 }

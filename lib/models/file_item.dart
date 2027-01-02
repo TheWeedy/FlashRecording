@@ -63,7 +63,8 @@ class FileItem {
     if (path.isEmpty) {
       return plainTextPreview;
     }
-    if (kind == FileItemKind.image && markdownPath.isEmpty) {
+    if ((kind == FileItemKind.image || kind == FileItemKind.pdf) &&
+        markdownPath.isEmpty) {
       return plainTextPreview;
     }
     final file = File(path);
