@@ -223,25 +223,12 @@ class _SettingsScreenState extends State<_SettingsPage> {
       if (!mounted) {
         return;
       }
-      final shouldRegister =
-          await showDialog<bool>(
-            context: context,
-            builder: (context) => MiuixPrompt(
-              title: Text(l10n.signInFailed),
-              content: Text(l10n.signInFailedBody(settings.username.trim())),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: Text(l10n.cancel),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(context).pop(true),
-                  child: Text(l10n.createAccount),
-                ),
-              ],
-            ),
-          ) ??
-          false;
+      final shouldRegister = await MiuixPrompt.confirm(
+        context,
+        title: l10n.signInFailed,
+        message: l10n.signInFailedBody(settings.username.trim()),
+        action: l10n.createAccount,
+      );
 
       if (!shouldRegister) {
         return;
@@ -320,68 +307,36 @@ class _SettingsScreenState extends State<_SettingsPage> {
     ).showSnackBar(SnackBar(content: Text(context.l10n.signedOut)));
   }
 
-  Future<void> _exportAllData() async {
-    if (_isExportingData || _isImportingData) {
-      return;
-    }
-    setState(() {
-      _isExportingData = true;
-    });
-    try {
-      final result = await _backupService.exportAllData();
-      if (!mounted || result == null) {
+  Future<void> _exportAllData() => _runBackup(importing: false);
+  Future<void> _importAllData() => _runBackup(importing: true);
+
+  Future<void> _runBackup({required bool importing}) async {
+    if (_isExportingData || _isImportingData) return;
+    if (importing) {
+      final confirmed = await MiuixPrompt.confirm(
+        context,
+        title: context.l10n.importAllDataTitle,
+        message: context.l10n.importAllDataBody,
+        action: context.l10n.importAllData,
+      );
+      if (!confirmed || !mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.dataExported(result.path))),
-      );
-    } on DataBackupException catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.localizeError(error.message))),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isExportingData = false;
-        });
-      }
     }
-  }
-
-  Future<void> _importAllData() async {
-    if (_isExportingData || _isImportingData) {
-      return;
-    }
-    final confirmed =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => MiuixPrompt(
-            title: Text(context.l10n.importAllDataTitle),
-            content: Text(context.l10n.importAllDataBody),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: Text(context.l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(context.l10n.importAllData),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-    if (!confirmed || !mounted) {
-      return;
-    }
-
     setState(() {
-      _isImportingData = true;
+      _isImportingData = importing;
+      _isExportingData = !importing;
     });
     try {
+      if (!importing) {
+        final result = await _backupService.exportAllData();
+        if (mounted && result != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.l10n.dataExported(result.path))),
+          );
+        }
+        return;
+      }
       final result = await _backupService.importAllData();
       if (!mounted || result == null) {
         return;
@@ -409,7 +364,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
     } finally {
       if (mounted) {
         setState(() {
-          _isImportingData = false;
+          _isExportingData = _isImportingData = false;
         });
       }
     }
@@ -687,264 +642,222 @@ class _SettingsScreenState extends State<_SettingsPage> {
     );
   }
 
-  Widget _buildDesktopSettings(PocketBaseSession? session, bool isLoggedIn) {
-    return AdaptiveWorkspace(
-      primaryFlex: 5,
-      secondaryFlex: 5,
-      primary: ListView(
+  Widget _secretField(
+    TextEditingController controller,
+    String label,
+    bool hidden,
+    String tooltip,
+    VoidCallback toggle,
+  ) => TextField(
+    controller: controller,
+    obscureText: hidden,
+    decoration: InputDecoration(
+      labelText: label,
+      suffixIcon: IconButton(
+        tooltip: tooltip,
+        onPressed: () => setState(toggle),
+        icon: Icon(hidden ? Icons.visibility_off : Icons.visibility),
+      ),
+    ),
+  );
+
+  Widget _syncPanel() {
+    final session = _session;
+    final isLoggedIn = session?.isLoggedIn ?? false;
+    return AppPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionHeader(
-            eyebrow: context.l10n.ui('控制面板', 'Control panel', 'コントロールパネル'),
-            title: context.l10n.syncSettingsTitle,
-            description: context.l10n.syncSettingsDescription,
+          _panelHeader(
+            icon: isLoggedIn
+                ? Icons.cloud_done_outlined
+                : Icons.cloud_off_outlined,
+            color: isLoggedIn
+                ? AppTheme.resolve(context, AppTheme.primary)
+                : AppTheme.resolve(context, AppTheme.copper),
+            title: isLoggedIn
+                ? context.l10n.syncOnline
+                : context.l10n.syncNotConnected,
+            body: isLoggedIn
+                ? context.l10n.signedInAs(session?.username ?? '')
+                : context.l10n.syncNotConnectedBody,
           ),
+          if ((session?.serverUrl ?? '').isNotEmpty) ...[
+            const SizedBox(height: AppTheme.space2),
+            AppChip(
+              icon: Icons.dns_outlined,
+              label: session!.serverUrl,
+              color: AppTheme.resolve(context, AppTheme.steel),
+            ),
+          ],
           const SizedBox(height: AppTheme.space3),
-          AppPanel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _panelHeader(
-                  icon: isLoggedIn
-                      ? Icons.cloud_done_outlined
-                      : Icons.cloud_off_outlined,
-                  color: isLoggedIn
-                      ? AppTheme.resolve(context, AppTheme.primary)
-                      : AppTheme.resolve(context, AppTheme.copper),
-                  title: isLoggedIn
-                      ? context.l10n.syncOnline
-                      : context.l10n.syncNotConnected,
-                  body: isLoggedIn
-                      ? context.l10n.signedInAs(session?.username ?? '')
-                      : context.l10n.syncNotConnectedBody,
-                ),
-                if ((session?.serverUrl ?? '').isNotEmpty) ...[
-                  const SizedBox(height: AppTheme.space2),
-                  AppChip(
-                    icon: Icons.dns_outlined,
-                    label: session!.serverUrl,
-                    color: AppTheme.resolve(context, AppTheme.steel),
-                  ),
-                ],
-                const SizedBox(height: AppTheme.space3),
-                TextField(
-                  controller: _serverController,
-                  keyboardType: TextInputType.url,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.serverUrl,
-                    hintText: '47.100.10.10:8090 or https://example.com',
-                  ),
-                ),
-                const SizedBox(height: AppTheme.space2),
-                TextField(
-                  controller: _usernameController,
-                  decoration: InputDecoration(labelText: context.l10n.username),
-                ),
-                const SizedBox(height: AppTheme.space2),
-                TextField(
-                  controller: _passwordController,
-                  obscureText: _obscurePassword,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.password,
-                    suffixIcon: IconButton(
-                      tooltip: _obscurePassword
-                          ? context.l10n.showPassword
-                          : context.l10n.hidePassword,
-                      onPressed: () {
-                        setState(() {
-                          _obscurePassword = !_obscurePassword;
-                        });
-                      },
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_off
-                            : Icons.visibility,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppTheme.space3),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: _isSubmitting ? null : _saveOnly,
-                        child: Text(context.l10n.save),
-                      ),
-                    ),
-                    const SizedBox(width: AppTheme.space2),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: _isSubmitting ? null : _loginOrAskRegister,
-                        child: Text(
-                          _isSubmitting
-                              ? context.l10n.connecting
-                              : context.l10n.connect,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (isLoggedIn) ...[
-                  const SizedBox(height: AppTheme.space2),
-                  SizedBox(
-                    width: double.infinity,
-                    child: TextButton.icon(
-                      onPressed: _isSubmitting ? null : _logout,
-                      icon: const Icon(Icons.logout),
-                      label: Text(context.l10n.signOut),
-                    ),
-                  ),
-                ],
-              ],
+          TextField(
+            controller: _serverController,
+            keyboardType: TextInputType.url,
+            decoration: InputDecoration(
+              labelText: context.l10n.serverUrl,
+              hintText: '47.100.10.10:8090 or https://example.com',
             ),
           ),
-          const SizedBox(height: AppTheme.space3),
-          AppPanel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _panelHeader(
-                  icon: Icons.tune_outlined,
-                  color: AppTheme.resolve(context, AppTheme.steel),
-                  title: context.l10n.interfaceLanguage,
-                  body: context.l10n.interfaceLanguageBody,
-                ),
-                const SizedBox(height: AppTheme.space3),
-                MiuixSegments<InterfaceLanguageMode>(
-                  segments: [
-                    ButtonSegment(
-                      value: InterfaceLanguageMode.chinese,
-                      label: Text(context.l10n.chineseUi),
-                    ),
-                    ButtonSegment(
-                      value: InterfaceLanguageMode.english,
-                      label: Text(context.l10n.englishUi),
-                    ),
-                    ButtonSegment(
-                      value: InterfaceLanguageMode.japanese,
-                      label: Text(context.l10n.japaneseUi),
-                    ),
-                  ],
-                  selected: {_preferences.interfaceLanguageMode},
-                  onSelectionChanged: (selection) {
-                    _savePreferences(
-                      _preferences.copyWith(
-                        interfaceLanguageMode: selection.first,
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ),
+          const SizedBox(height: AppTheme.space2),
+          TextField(
+            controller: _usernameController,
+            decoration: InputDecoration(labelText: context.l10n.username),
+          ),
+          const SizedBox(height: AppTheme.space2),
+          _secretField(
+            _passwordController,
+            context.l10n.password,
+            _obscurePassword,
+            _obscurePassword
+                ? context.l10n.showPassword
+                : context.l10n.hidePassword,
+            () => _obscurePassword = !_obscurePassword,
           ),
           const SizedBox(height: AppTheme.space3),
-          _appearancePanel(),
-          ..._notificationPanels(),
-          const SizedBox(height: 12),
-          _buildDataBackupPanel(),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _isSubmitting ? null : _saveOnly,
+                  child: Text(context.l10n.save),
+                ),
+              ),
+              const SizedBox(width: AppTheme.space2),
+              Expanded(
+                child: FilledButton(
+                  onPressed: _isSubmitting ? null : _loginOrAskRegister,
+                  child: Text(
+                    _isSubmitting
+                        ? context.l10n.connecting
+                        : context.l10n.connect,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (isLoggedIn) ...[
+            const SizedBox(height: AppTheme.space2),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                onPressed: _isSubmitting ? null : _logout,
+                icon: const Icon(Icons.logout),
+                label: Text(context.l10n.signOut),
+              ),
+            ),
+          ],
         ],
       ),
-      secondary: ListView(
+    );
+  }
+
+  Widget _languagePanel() => AppPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _panelHeader(
+          icon: Icons.tune_outlined,
+          color: AppTheme.resolve(context, AppTheme.steel),
+          title: context.l10n.interfaceLanguage,
+          body: context.l10n.interfaceLanguageBody,
+        ),
+        const SizedBox(height: AppTheme.space3),
+        MiuixSegments<InterfaceLanguageMode>(
+          segments: [
+            ButtonSegment(
+              value: InterfaceLanguageMode.chinese,
+              label: Text(context.l10n.chineseUi),
+            ),
+            ButtonSegment(
+              value: InterfaceLanguageMode.english,
+              label: Text(context.l10n.englishUi),
+            ),
+            ButtonSegment(
+              value: InterfaceLanguageMode.japanese,
+              label: Text(context.l10n.japaneseUi),
+            ),
+          ],
+          selected: {_preferences.interfaceLanguageMode},
+          onSelectionChanged: (selection) {
+            _savePreferences(
+              _preferences.copyWith(interfaceLanguageMode: selection.first),
+            );
+          },
+        ),
+      ],
+    ),
+  );
+
+  Widget _aiPanel() => AppPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _panelHeader(
+          icon: Icons.auto_awesome_outlined,
+          color: AppTheme.resolve(context, AppTheme.primary),
+          title: context.l10n.aiService,
+          body: context.l10n.aiServiceBody,
+        ),
+        const SizedBox(height: AppTheme.space3),
+        TextField(
+          controller: _aiBaseUrlController,
+          keyboardType: TextInputType.url,
+          decoration: InputDecoration(
+            labelText: context.l10n.aiBaseUrl,
+            hintText: AiSettings.defaultBaseUrl,
+          ),
+        ),
+        const SizedBox(height: AppTheme.space2),
+        TextField(
+          controller: _aiModelController,
+          decoration: InputDecoration(
+            labelText: context.l10n.model,
+            hintText: AiSettings.defaultModel,
+          ),
+        ),
+        const SizedBox(height: AppTheme.space2),
+        _secretField(
+          _aiApiKeyController,
+          context.l10n.apiKey,
+          _obscureAiApiKey,
+          _obscureAiApiKey ? context.l10n.showApiKey : context.l10n.hideApiKey,
+          () => _obscureAiApiKey = !_obscureAiApiKey,
+        ),
+        const SizedBox(height: AppTheme.space3),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: _saveAiSettings,
+            icon: const Icon(Icons.save_outlined),
+            label: Text(context.l10n.saveAiSettings),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _aboutPanel() {
+    final l = context.l10n;
+    return AppPanel(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
         children: [
-          const SizedBox(height: AppTheme.space6),
-          AppPanel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _panelHeader(
-                  icon: Icons.auto_awesome_outlined,
-                  color: AppTheme.resolve(context, AppTheme.primary),
-                  title: context.l10n.aiService,
-                  body: context.l10n.aiServiceBody,
-                ),
-                const SizedBox(height: AppTheme.space3),
-                TextField(
-                  controller: _aiBaseUrlController,
-                  keyboardType: TextInputType.url,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.aiBaseUrl,
-                    hintText: AiSettings.defaultBaseUrl,
-                  ),
-                ),
-                const SizedBox(height: AppTheme.space2),
-                TextField(
-                  controller: _aiModelController,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.model,
-                    hintText: AiSettings.defaultModel,
-                  ),
-                ),
-                const SizedBox(height: AppTheme.space2),
-                TextField(
-                  controller: _aiApiKeyController,
-                  obscureText: _obscureAiApiKey,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.apiKey,
-                    suffixIcon: IconButton(
-                      tooltip: _obscureAiApiKey
-                          ? context.l10n.showApiKey
-                          : context.l10n.hideApiKey,
-                      onPressed: () {
-                        setState(() {
-                          _obscureAiApiKey = !_obscureAiApiKey;
-                        });
-                      },
-                      icon: Icon(
-                        _obscureAiApiKey
-                            ? Icons.visibility_off
-                            : Icons.visibility,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppTheme.space3),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: _saveAiSettings,
-                    icon: const Icon(Icons.save_outlined),
-                    label: Text(context.l10n.saveAiSettings),
-                  ),
-                ),
-              ],
+          _aboutHeading(),
+          for (final (icon, label, value) in [
+            (Icons.info_outline, l.version, appVersion),
+            (Icons.person_outline, l.developer, appDeveloperName),
+            (Icons.code_outlined, l.githubRepository, appGithubUrl),
+          ])
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                icon,
+                color: AppTheme.resolve(context, AppTheme.primary),
+              ),
+              title: Text(label),
+              subtitle: Text(value),
             ),
-          ),
-          const SizedBox(height: AppTheme.space3),
-          AppPanel(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Column(
-              children: [
-                _aboutHeading(),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    Icons.info_outline,
-                    color: AppTheme.resolve(context, AppTheme.primary),
-                  ),
-                  title: Text(context.l10n.version),
-                  subtitle: const Text(appVersion),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    Icons.person_outline,
-                    color: AppTheme.resolve(context, AppTheme.primary),
-                  ),
-                  title: Text(context.l10n.developer),
-                  subtitle: const Text(appDeveloperName),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    Icons.code_outlined,
-                    color: AppTheme.resolve(context, AppTheme.primary),
-                  ),
-                  title: Text(context.l10n.githubRepository),
-                  subtitle: const Text(appGithubUrl),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -955,15 +868,49 @@ class _SettingsScreenState extends State<_SettingsPage> {
     if (_isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-
-    final session = _session;
-    final isLoggedIn = session?.isLoggedIn ?? false;
-
+    final desktop = isDesktopLayout(context);
+    final l = context.l10n;
+    final eyebrow = l.ui('控制面板', 'Control panel', 'コントロールパネル');
+    final gap = SizedBox(height: desktop ? AppTheme.space3 : 12);
+    final primary = <Widget>[
+      if (desktop)
+        SectionHeader(
+          eyebrow: eyebrow,
+          title: l.syncSettingsTitle,
+          description: l.syncSettingsDescription,
+        )
+      else
+        PageIntro(
+          eyebrow: eyebrow,
+          title: l.syncSettingsTitle,
+          description: l.syncSettingsDescription,
+        ),
+      SizedBox(height: desktop ? AppTheme.space3 : 18),
+      _syncPanel(),
+      if (desktop) ...[gap, _languagePanel()],
+      gap,
+      _appearancePanel(),
+      ..._notificationPanels(),
+      const SizedBox(height: 12),
+      _buildDataBackupPanel(),
+      if (!desktop) ...[gap, _languagePanel()],
+    ];
+    final secondary = <Widget>[_aiPanel(), gap, _aboutPanel()];
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n.settings)),
+      appBar: AppBar(title: Text(l.settings)),
       body: SafeArea(
-        child: isDesktopLayout(context)
-            ? _buildDesktopSettings(session, isLoggedIn)
+        child: desktop
+            ? AdaptiveWorkspace(
+                primaryFlex: 5,
+                secondaryFlex: 5,
+                primary: ListView(children: primary),
+                secondary: ListView(
+                  children: [
+                    const SizedBox(height: AppTheme.space6),
+                    ...secondary,
+                  ],
+                ),
+              )
             : ListView(
                 padding: const EdgeInsets.fromLTRB(
                   AppTheme.pagePadding,
@@ -971,418 +918,7 @@ class _SettingsScreenState extends State<_SettingsPage> {
                   AppTheme.pagePadding,
                   28,
                 ),
-                children: [
-                  PageIntro(
-                    eyebrow: context.l10n.ui(
-                      '控制面板',
-                      'Control panel',
-                      'コントロールパネル',
-                    ),
-                    title: context.l10n.syncSettingsTitle,
-                    description: context.l10n.syncSettingsDescription,
-                  ),
-                  const SizedBox(height: 18),
-                  AppPanel(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: isLoggedIn
-                                    ? AppTheme.resolve(
-                                        context,
-                                        AppTheme.primarySoft,
-                                      )
-                                    : AppTheme.resolve(
-                                        context,
-                                        AppTheme.copperSoft,
-                                      ),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Icon(
-                                isLoggedIn
-                                    ? Icons.cloud_done_outlined
-                                    : Icons.cloud_off_outlined,
-                                color: isLoggedIn
-                                    ? AppTheme.resolve(
-                                        context,
-                                        AppTheme.primary,
-                                      )
-                                    : AppTheme.resolve(
-                                        context,
-                                        AppTheme.copper,
-                                      ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    isLoggedIn
-                                        ? context.l10n.syncOnline
-                                        : context.l10n.syncNotConnected,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    isLoggedIn
-                                        ? context.l10n.signedInAs(
-                                            session?.username ?? '',
-                                          )
-                                        : context.l10n.syncNotConnectedBody,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.copyWith(
-                                          color: AppTheme.resolve(
-                                            context,
-                                            AppTheme.muted,
-                                          ),
-                                          height: 1.35,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        if ((session?.serverUrl ?? '').isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          AppChip(
-                            icon: Icons.dns_outlined,
-                            label: session!.serverUrl,
-                            color: AppTheme.resolve(context, AppTheme.steel),
-                          ),
-                        ],
-                        const SizedBox(height: 18),
-                        TextField(
-                          controller: _serverController,
-                          keyboardType: TextInputType.url,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.serverUrl,
-                            hintText:
-                                '47.100.10.10:8090 or https://example.com',
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _usernameController,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.username,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _passwordController,
-                          obscureText: _obscurePassword,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.password,
-                            suffixIcon: IconButton(
-                              tooltip: _obscurePassword
-                                  ? context.l10n.showPassword
-                                  : context.l10n.hidePassword,
-                              onPressed: () {
-                                setState(() {
-                                  _obscurePassword = !_obscurePassword;
-                                });
-                              },
-                              icon: Icon(
-                                _obscurePassword
-                                    ? Icons.visibility_off
-                                    : Icons.visibility,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: _isSubmitting ? null : _saveOnly,
-                                child: Text(context.l10n.save),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: FilledButton(
-                                onPressed: _isSubmitting
-                                    ? null
-                                    : _loginOrAskRegister,
-                                child: Text(
-                                  _isSubmitting
-                                      ? context.l10n.connecting
-                                      : context.l10n.connect,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (isLoggedIn) ...[
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: TextButton.icon(
-                              onPressed: _isSubmitting ? null : _logout,
-                              icon: const Icon(Icons.logout),
-                              label: Text(context.l10n.signOut),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _appearancePanel(),
-                  ..._notificationPanels(),
-                  const SizedBox(height: 12),
-                  _buildDataBackupPanel(),
-                  const SizedBox(height: 12),
-                  AppPanel(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: AppTheme.resolve(
-                                  context,
-                                  AppTheme.steelSoft,
-                                ),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Icon(
-                                Icons.tune_outlined,
-                                color: AppTheme.resolve(
-                                  context,
-                                  AppTheme.steel,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    context.l10n.interfaceLanguage,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    context.l10n.interfaceLanguageBody,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.copyWith(
-                                          color: AppTheme.resolve(
-                                            context,
-                                            AppTheme.muted,
-                                          ),
-                                          height: 1.35,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          context.l10n.interfaceLanguage,
-                          style: Theme.of(context).textTheme.labelLarge,
-                        ),
-                        const SizedBox(height: 8),
-                        MiuixSegments<InterfaceLanguageMode>(
-                          segments: [
-                            ButtonSegment(
-                              value: InterfaceLanguageMode.chinese,
-                              label: Text(context.l10n.chineseUi),
-                            ),
-                            ButtonSegment(
-                              value: InterfaceLanguageMode.english,
-                              label: Text(context.l10n.englishUi),
-                            ),
-                            ButtonSegment(
-                              value: InterfaceLanguageMode.japanese,
-                              label: Text(context.l10n.japaneseUi),
-                            ),
-                          ],
-                          selected: {_preferences.interfaceLanguageMode},
-                          onSelectionChanged: (selection) {
-                            _savePreferences(
-                              _preferences.copyWith(
-                                interfaceLanguageMode: selection.first,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  AppPanel(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: AppTheme.resolve(
-                                  context,
-                                  AppTheme.primarySoft,
-                                ),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Icon(
-                                Icons.auto_awesome_outlined,
-                                color: AppTheme.resolve(
-                                  context,
-                                  AppTheme.primary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    context.l10n.aiService,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    context.l10n.aiServiceBody,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.copyWith(
-                                          color: AppTheme.resolve(
-                                            context,
-                                            AppTheme.muted,
-                                          ),
-                                          height: 1.35,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        TextField(
-                          controller: _aiBaseUrlController,
-                          keyboardType: TextInputType.url,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.aiBaseUrl,
-                            hintText: AiSettings.defaultBaseUrl,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _aiModelController,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.model,
-                            hintText: AiSettings.defaultModel,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _aiApiKeyController,
-                          obscureText: _obscureAiApiKey,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.apiKey,
-                            suffixIcon: IconButton(
-                              tooltip: _obscureAiApiKey
-                                  ? context.l10n.showApiKey
-                                  : context.l10n.hideApiKey,
-                              onPressed: () {
-                                setState(() {
-                                  _obscureAiApiKey = !_obscureAiApiKey;
-                                });
-                              },
-                              icon: Icon(
-                                _obscureAiApiKey
-                                    ? Icons.visibility_off
-                                    : Icons.visibility,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            onPressed: _saveAiSettings,
-                            icon: const Icon(Icons.save_outlined),
-                            label: Text(context.l10n.saveAiSettings),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  AppPanel(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    child: Column(
-                      children: [
-                        _aboutHeading(),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: Icon(
-                            Icons.info_outline,
-                            color: AppTheme.resolve(context, AppTheme.primary),
-                          ),
-                          title: Text(context.l10n.version),
-                          subtitle: const Text(appVersion),
-                        ),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: Icon(
-                            Icons.person_outline,
-                            color: AppTheme.resolve(context, AppTheme.primary),
-                          ),
-                          title: Text(context.l10n.developer),
-                          subtitle: const Text(appDeveloperName),
-                        ),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: Icon(
-                            Icons.code_outlined,
-                            color: AppTheme.resolve(context, AppTheme.primary),
-                          ),
-                          title: Text(context.l10n.githubRepository),
-                          subtitle: const Text(appGithubUrl),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                children: [...primary, gap, ...secondary],
               ),
       ),
     );

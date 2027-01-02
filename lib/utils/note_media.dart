@@ -95,9 +95,14 @@ class NoteMedia {
     });
   }
 
-  static Future<Uint8List> read(DiaryCardData card) async {
-    final db = await LocalDatabase.instance.database,
-        bytes = BytesBuilder(copy: false);
+  static Future<Uint8List> read(DiaryCardData card) async =>
+      _read(await LocalDatabase.instance.database, card);
+
+  static Future<Uint8List> _read(
+    DatabaseExecutor db,
+    DiaryCardData card,
+  ) async {
+    final bytes = BytesBuilder(copy: false);
     for (int i = 0; i < card.chunks; i++) {
       final r = await db.query(
         'note_media_chunks',
@@ -115,26 +120,43 @@ class NoteMedia {
     return result;
   }
 
-  // Immutable chunks: list metadata only, transfer missing chunks individually.
-  static Future<void> sync(PocketBase pb, String owner) {
-    return AppMaintenance.guardWrite(() async {
-      final db = await LocalDatabase.instance.database,
-          cards = <String, DiaryCardData>{};
-      final rows = await db.query(
-        'notes',
-        columns: ['delta_json'],
-        where: 'delta_json LIKE ?',
-        whereArgs: ['%"$diaryCardKey"%'],
-      );
-      for (final row in rows) {
-        for (final op in jsonDecode(row['delta_json'] as String) as List) {
-          final v = op['insert'];
-          if (v is Map && v[diaryCardKey] is String) {
-            final c = DiaryCardData.decode(v[diaryCardKey]);
-            if (c.kind != 'mood') cards[c.hash] = c;
+  static Future<Iterable<DiaryCardData>> _references(
+    DatabaseExecutor db,
+  ) async {
+    final cards = <String, DiaryCardData>{};
+    final rows = await db.query(
+      'notes',
+      columns: ['delta_json'],
+      where: 'delta_json LIKE ?',
+      whereArgs: ['%"$diaryCardKey"%'],
+    );
+    for (final row in rows) {
+      for (final op in jsonDecode(row['delta_json'] as String) as List) {
+        final v = op['insert'];
+        if (v is Map && v[diaryCardKey] is String) {
+          final c = DiaryCardData.decode(v[diaryCardKey]);
+          if (c.kind == 'mood') continue;
+          if (cards[c.hash]?.size != null && cards[c.hash]!.size != c.size) {
+            throw const FormatException('附件大小不一致');
           }
+          cards[c.hash] = c;
         }
       }
+    }
+    return cards.values;
+  }
+
+  // Always validate against the supplied snapshot, never the active database.
+  static Future<void> validateAll(DatabaseExecutor db) async {
+    for (final card in await _references(db)) {
+      await _read(db, card);
+    }
+  }
+
+  static Future<void> sync(PocketBase pb, String owner) {
+    return AppMaintenance.guardWrite(() async {
+      final db = await LocalDatabase.instance.database;
+      final cards = await _references(db);
       if (cards.isEmpty) return;
       final collection = pb.collection('sync_records');
       final remote = await collection.getFullList(
@@ -146,7 +168,7 @@ class NoteMedia {
         'note_media_chunks',
         columns: ['id'],
       )).map((r) => r['id']).toSet();
-      for (final c in cards.values) {
+      for (final c in cards) {
         for (int i = 0; i < c.chunks; i++) {
           final id = '${c.hash}-$i', rid = ids[id];
           if (locals.contains(id) && rid != null) continue;

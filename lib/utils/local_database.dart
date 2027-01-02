@@ -6,6 +6,9 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import 'restore_journal.dart';
+import 'storage/database_session.dart';
+
+export 'storage/database_session.dart' show LocalDatabaseLease;
 
 class LocalDatabase {
   LocalDatabase._();
@@ -20,99 +23,27 @@ class LocalDatabase {
       'CREATE TABLE IF NOT EXISTS note_media_chunks(id TEXT PRIMARY KEY, bytes BLOB NOT NULL)';
   static const _plannerTable =
       'CREATE TABLE planner_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)';
-  Database? _database;
-  bool _exclusiveMaintenance = false;
-  int _maintenanceGeneration = 0;
-  LocalDatabaseLease? _maintenanceLease;
-  int _openingCount = 0;
-  Completer<void>? _opensIdle;
-  _ExclusiveAccessToken? _activeExclusiveToken;
-  static final Object _exclusiveZoneKey = Object();
+
+  static final _session = DatabaseSession.shared;
 
   @visibleForTesting
   static Future<void> Function()? debugBeforePublishOpenedDatabase;
 
   @visibleForTesting
-  static Future<void> Function()? debugOnWaitingForOpenConnections;
-  Completer<void>? _maintenanceReleased;
+  static set debugOnWaitingForOpenConnections(Future<void> Function()? hook) =>
+      _session.onWaiting = hook;
 
-  /// Starts an exclusive maintenance window (restore/export swap). Throws if
-  /// one is already active instead of overwriting the waiting completers.
-  Future<LocalDatabaseLease> acquireExclusiveMaintenance() async {
-    while (_exclusiveMaintenance) {
-      final released = _maintenanceReleased;
-      if (released != null) await released.future;
-    }
-    return beginExclusiveMaintenance();
-  }
-
-  Future<LocalDatabaseLease> beginExclusiveMaintenance() async {
-    if (_exclusiveMaintenance) {
-      throw StateError('Exclusive database maintenance is already active.');
-    }
-    _exclusiveMaintenance = true;
-    _maintenanceGeneration++;
-    _maintenanceReleased = Completer<void>();
-    final lease = LocalDatabaseLease._();
-    _maintenanceLease = lease;
-    if (_openingCount > 0) {
-      final hook = debugOnWaitingForOpenConnections;
-      if (hook != null) await hook();
-      final idle = Completer<void>();
-      _opensIdle = idle;
-      await idle.future;
-    }
-    return lease;
-  }
-
-  void endExclusiveMaintenance(LocalDatabaseLease lease) {
-    if (!identical(lease, _maintenanceLease) || lease._ended) {
-      throw StateError('Invalid or already released maintenance lease.');
-    }
-    lease._ended = true;
-    _maintenanceLease = null;
-    _exclusiveMaintenance = false;
-    _maintenanceGeneration++;
-    final released = _maintenanceReleased;
-    _maintenanceReleased = null;
-    if (released != null && !released.isCompleted) released.complete();
-  }
-
-  bool get isInExclusiveMaintenance => _exclusiveMaintenance;
-
-  bool get _hasExclusiveAccess {
-    final token = Zone.current[_exclusiveZoneKey];
-    return token is _ExclusiveAccessToken &&
-        token.active &&
-        identical(token, _activeExclusiveToken);
-  }
-
-  /// Runs [action] with access to the database only for the holder of [lease]
-  /// and only while no other exclusive call is active. Access is scoped to
-  /// this async Zone and invalidated when the call completes.
+  bool get isInExclusiveMaintenance => _session.locked;
+  Future<LocalDatabaseLease> acquireExclusiveMaintenance() =>
+      _session.acquire(wait: true);
+  Future<LocalDatabaseLease> beginExclusiveMaintenance() => _session.acquire();
+  void endExclusiveMaintenance(LocalDatabaseLease lease) =>
+      _session.release(lease);
   Future<T> runExclusive<T>(
     LocalDatabaseLease lease,
     Future<T> Function() action,
-  ) async {
-    if (!_exclusiveMaintenance ||
-        lease._ended ||
-        !identical(lease, _maintenanceLease)) {
-      throw StateError('Invalid or expired database maintenance lease.');
-    }
-    if (_activeExclusiveToken != null) {
-      throw StateError('Exclusive database access is already in progress.');
-    }
-    final token = _ExclusiveAccessToken();
-    _activeExclusiveToken = token;
-    try {
-      return await runZoned(action, zoneValues: {_exclusiveZoneKey: token});
-    } finally {
-      token.active = false;
-      if (identical(_activeExclusiveToken, token)) {
-        _activeExclusiveToken = null;
-      }
-    }
-  }
+  ) => _session.exclusive(lease, action);
+  Future<void> close() => _session.close();
 
   Future<String> get databasePath async {
     final databasesPath = await getDatabasesPath();
@@ -125,74 +56,22 @@ class LocalDatabase {
     );
   }
 
-  Future<Database> get database async {
-    while (true) {
-      if (_exclusiveMaintenance && !_hasExclusiveAccess) {
-        final released = _maintenanceReleased;
-        if (released != null) await released.future;
-        continue;
-      }
-      final generation = _maintenanceGeneration;
-      if (!_hasExclusiveAccess) {
-        if (RestoreJournal.isInsideJournalLease) {
-          throw StateError(
-            'Database access inside journal lock requires a maintenance lease.',
-          );
-        }
-        final existing = _database;
-        if (existing != null && existing.isOpen) {
-          return existing;
-        }
-        await recoverForDatabaseOpen();
-        if (_maintenanceGeneration != generation) continue;
-        if (_exclusiveMaintenance && !_hasExclusiveAccess) continue;
-      } else {
-        final existing = _database;
-        if (existing != null && existing.isOpen) {
-          return existing;
-        }
-      }
-
-      final databasePath = await this.databasePath;
-      if (_maintenanceGeneration != generation) continue;
-      if (_exclusiveMaintenance && !_hasExclusiveAccess) continue;
-      _openingCount++;
-      try {
-        final opened = await openDatabase(
-          databasePath,
-          version: _databaseVersion,
-          onCreate: (db, version) async {
-            await _createTables(db);
-            await db.execute(_mediaTable);
-            await db.execute(_plannerTable);
-            await createPlannerSyncSchema(db);
-          },
-          onUpgrade: migrateDatabase,
-        );
-        final hook = debugBeforePublishOpenedDatabase;
-        if (hook != null) await hook();
-        if (_maintenanceGeneration != generation ||
-            (_exclusiveMaintenance && !_hasExclusiveAccess)) {
-          if (opened.isOpen) await opened.close();
-          continue;
-        }
-        final current = _database;
-        if (current != null && current.isOpen && !identical(current, opened)) {
-          if (opened.isOpen) await opened.close();
-          return current;
-        }
-        _database = opened;
-        return opened;
-      } finally {
-        _openingCount--;
-        if (_openingCount == 0) {
-          final idle = _opensIdle;
-          _opensIdle = null;
-          if (idle != null && !idle.isCompleted) idle.complete();
-        }
-      }
-    }
-  }
+  Future<Database> get database => _session.open(
+    recover: recoverForDatabaseOpen,
+    insideJournal: () => RestoreJournal.isInsideJournalLease,
+    beforePublish: debugBeforePublishOpenedDatabase,
+    connect: () async => openDatabase(
+      await databasePath,
+      version: _databaseVersion,
+      onCreate: (db, version) async {
+        await _createTables(db);
+        await db.execute(_mediaTable);
+        await db.execute(_plannerTable);
+        await createPlannerSyncSchema(db);
+      },
+      onUpgrade: migrateDatabase,
+    ),
+  );
 
   /// Shared with backup validation so restored databases are migrated in a
   /// temporary file before the live database is replaced.
@@ -279,28 +158,12 @@ class LocalDatabase {
       await _addFileTagSortOrder(db);
     }
     if (oldVersion < 11) {
-      await _addFileAiTitleGeneratedAt(db);
+      await _addColumn(db, 'file_items', 'ai_title_generated_at TEXT');
     }
     if (oldVersion < 15) {
-      await _addTodoAiTitleGeneratedAt(db);
+      await _addColumn(db, 'todo_items', 'ai_title_generated_at TEXT');
       await _createFileCleanupQueue(db);
     }
-  }
-
-  Future<void> close() async {
-    if (_exclusiveMaintenance &&
-        !_hasExclusiveAccess &&
-        !RestoreJournal.isInsideJournalLease) {
-      throw StateError(
-        'Database is locked by exclusive maintenance; close through its owner.',
-      );
-    }
-    final database = _database;
-    if (database == null) {
-      return;
-    }
-    _database = null;
-    await database.close();
   }
 
   Future<void> _createTables(Database db) async {
@@ -389,7 +252,7 @@ class LocalDatabase {
     ''');
     await _addFileTagUpdatedAt(db);
     await _addFileTagSortOrder(db);
-    await _addFileAiTitleGeneratedAt(db);
+    await _addColumn(db, 'file_items', 'ai_title_generated_at TEXT');
 
     await _createFileCleanupQueue(db);
 
@@ -405,30 +268,14 @@ class LocalDatabase {
   }
 
   static Future<void> _addFileTagUpdatedAt(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info(file_tags)');
-    final hasUpdatedAt = columns.any(
-      (column) => column['name'] == 'updated_at',
-    );
-    if (!hasUpdatedAt) {
-      await db.execute(
-        "ALTER TABLE file_tags ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
-      );
-    }
+    await _addColumn(db, 'file_tags', "updated_at TEXT NOT NULL DEFAULT ''");
     await db.execute(
       "UPDATE file_tags SET updated_at = created_at WHERE updated_at = ''",
     );
   }
 
   static Future<void> _addFileTagSortOrder(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info(file_tags)');
-    final hasSortOrder = columns.any(
-      (column) => column['name'] == 'sort_order',
-    );
-    if (!hasSortOrder) {
-      await db.execute(
-        'ALTER TABLE file_tags ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0',
-      );
-    }
+    await _addColumn(db, 'file_tags', 'sort_order INTEGER NOT NULL DEFAULT 0');
     final rows = await db.query(
       'file_tags',
       columns: ['id'],
@@ -446,28 +293,15 @@ class LocalDatabase {
     await batch.commit(noResult: true);
   }
 
-  static Future<void> _addFileAiTitleGeneratedAt(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info(file_items)');
-    final hasAiTitleGeneratedAt = columns.any(
-      (column) => column['name'] == 'ai_title_generated_at',
-    );
-    if (!hasAiTitleGeneratedAt) {
-      await db.execute(
-        'ALTER TABLE file_items ADD COLUMN ai_title_generated_at TEXT',
-      );
-    }
-  }
-
-  static Future<void> _addTodoAiTitleGeneratedAt(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info(todo_items)');
-    if (columns.isEmpty) return; // Synthetic legacy fixture without todo table.
-    final hasColumn = columns.any(
-      (column) => column['name'] == 'ai_title_generated_at',
-    );
-    if (!hasColumn) {
-      await db.execute(
-        'ALTER TABLE todo_items ADD COLUMN ai_title_generated_at TEXT',
-      );
+  static Future<void> _addColumn(
+    Database db,
+    String table,
+    String definition,
+  ) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    if (columns.isNotEmpty &&
+        !columns.any((c) => c['name'] == definition.split(' ').first)) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $definition');
     }
   }
 
@@ -479,16 +313,4 @@ class LocalDatabase {
       )
     ''');
   }
-}
-
-class _ExclusiveAccessToken {
-  bool active = true;
-}
-
-class LocalDatabaseLease {
-  LocalDatabaseLease._();
-  bool _ended = false;
-
-  /// A lease that was never issued by [LocalDatabase], for negative tests.
-  factory LocalDatabaseLease.debugForTestOnly() => LocalDatabaseLease._();
 }

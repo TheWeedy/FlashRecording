@@ -594,30 +594,16 @@ $content
     _scheduleAutoSave();
   }
 
-  Future<bool> _confirmReplace() async =>
-      await showDialog<bool>(
-        context: context,
-        builder: (ctx) => MiuixPrompt(
-          title: Text(
-            context.l10n.ui(
-              '替换当前内容？',
-              'Replace current content?',
-              '現在の内容を置き換えますか？',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(context.l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(context.l10n.ui('替换', 'Replace', '置き換える')),
-            ),
-          ],
-        ),
-      ) ??
-      false;
+  Future<bool> _confirmReplace() => MiuixPrompt.confirm(
+    context,
+    title: context.l10n.ui(
+      '替换当前内容？',
+      'Replace current content?',
+      '現在の内容を置き換えますか？',
+    ),
+    action: context.l10n.ui('替换', 'Replace', '置き換える'),
+  );
+
   void _formatNote() {
     final doc = _quillController.document;
     final source = doc.toDelta();

@@ -15,6 +15,7 @@ import 'local_database.dart';
 import 'managed_file_cleanup.dart';
 import 'managed_file_paths.dart';
 import 'note_persistence.dart';
+import 'note_media.dart';
 import 'restore_journal.dart';
 
 class DataBackupException implements Exception {
@@ -53,8 +54,7 @@ class DataBackupService {
   static const _manifestPath = 'manifest.json';
   static const _databaseEntryPath = 'database/record_my_time.db';
   static const _knowledgeEntryPrefix = 'knowledge/';
-  static bool _restoreInProgress = false;
-  static bool _exportInProgress = false;
+  static bool _busy = false;
   static const _manifestFormat = 'recordmytime-backup';
   static const _manifestVersion = 2;
   static const _backupLockChannel = MethodChannel('recordmytime/backup');
@@ -124,81 +124,118 @@ class DataBackupService {
     await onRestoreStage?.call(stage);
   }
 
-  Future<DataBackupResult?> exportAllData() async {
-    if (_restoreInProgress || _exportInProgress) {
+  static final _local = LocalDatabase.instance;
+
+  Future<T> _single<T>(Future<T> Function() action) async {
+    if (_busy) {
       throw const DataBackupException(
         'A restore or export is already in progress.',
       );
     }
-    _exportInProgress = true;
+    _busy = true;
     try {
-      return await _exportAllDataImpl();
+      return await action();
+    } on RestoreRecoveryException catch (error) {
+      throw DataBackupException(error.message);
+    } on FileSystemException catch (error) {
+      throw DataBackupException(error.message);
+    } on DatabaseException {
+      throw const DataBackupException('The backup database is not compatible.');
     } finally {
-      _exportInProgress = false;
+      _busy = false;
     }
   }
 
-  Future<DataBackupResult?> _exportAllDataImpl() async {
-    var syncPaused = false;
-    var maintenanceLocked = false;
-    var nativePaused = false;
-    LocalDatabaseLease? databaseLease;
-    File? tempFile;
+  // Acquire in one order for both directions. Each successful acquisition
+  // registers its release immediately, including failure during setup.
+  Future<T> _withSnapshot<T>(
+    String basePath,
+    Future<T> Function(LocalDatabaseLease, RestoreJournalLease) action, {
+    bool restoring = false,
+  }) async {
+    final sync = CloudSyncService.instance;
+    final releases = <FutureOr<void> Function()>[];
+    var committed = false;
     try {
-      await CloudSyncService.instance.enterMaintenance();
-      syncPaused = true;
+      await sync.enterMaintenance();
+      releases.add(() => sync.leaveMaintenance(aborted: !committed));
       try {
         await AppMaintenance.lockAndDrain(timeout: maintenanceDrainTimeout);
       } catch (_) {
         throw const DataBackupException(
-          'Could not pause local writes before exporting.',
+          'Could not pause local writes before backup.',
         );
       }
-      maintenanceLocked = true;
-      nativePaused = await _pauseAndroidWriters();
-      databaseLease = await LocalDatabase.instance.beginExclusiveMaintenance();
-      final dbLease = databaseLease;
-
-      final result = await RestoreJournal.runWithJournalLock((
-        journalLease,
-      ) async {
-        final basePath = await ManagedFilePaths.basePath();
-        await LocalDatabase.instance.close();
+      releases.add(AppMaintenance.unlock);
+      if (await _pauseAndroidWriters()) releases.add(_resumeAndroidWriters);
+      final lease = await _local.beginExclusiveMaintenance();
+      releases.add(() => _local.endExclusiveMaintenance(lease));
+      final result = await RestoreJournal.runWithJournalLock((journal) async {
+        await _local.runExclusive(lease, _local.close);
         await NotePersistenceService.closeBackup();
         await RestoreJournal.recoverIfNeeded(
           basePath: basePath,
-          lease: journalLease,
+          lease: journal,
         );
-        await _stage('exportGateHeld');
-        await LocalDatabase.instance.runExclusive(dbLease, () async {
-          final db = await LocalDatabase.instance.database;
-          await db.rawQuery('SELECT 1');
-          await ManagedFileCleanup.drainWith(db, basePath);
-          await NotePersistenceService.closeBackup();
-        });
-        await LocalDatabase.instance.close();
-
-        final tempDir = await getTemporaryDirectory();
-        tempFile = File(
-          p.join(
-            tempDir.path,
-            'recordmytime-backup-${DateTime.now().microsecondsSinceEpoch}.zip',
-          ),
-        );
-        if (await tempFile!.exists()) {
-          await tempFile!.delete();
+        return action(lease, journal);
+      });
+      committed = restoring;
+      return result;
+    } finally {
+      final errors = <Object>[];
+      for (final release in releases.reversed) {
+        try {
+          await release();
+        } catch (error) {
+          errors.add(error);
         }
+      }
+      if (errors.isNotEmpty) {
+        final status = committed
+            ? 'Restore committed; cleanup failed'
+            : 'Backup cleanup failed';
+        throw DataBackupException('$status: ${errors.join("; ")}');
+      }
+    }
+  }
 
+  Future<DataBackupResult?> exportAllData() => _single(() async {
+    final basePath = await ManagedFilePaths.basePath();
+    final tempDir = await getTemporaryDirectory();
+    final tempFile = File(
+      p.join(
+        tempDir.path,
+        'recordmytime-backup-${DateTime.now().microsecondsSinceEpoch}.zip',
+      ),
+    );
+    try {
+      await _withSnapshot(basePath, (lease, _) async {
+        await _stage('exportGateHeld');
+        await _local.runExclusive(lease, () async {
+          final db = await _local.database;
+          try {
+            await ManagedFileCleanup.drainWith(db, basePath);
+            await _checkIntegrity(db);
+            await _validateSchema(db);
+            await _validateAttachments(
+              db,
+              await _knowledgeDirectory(),
+              basePath,
+            );
+          } finally {
+            await _local.close();
+          }
+        });
         final encoder = ZipFileEncoder();
         var encoderOpen = false;
         try {
-          encoder.create(tempFile!.path);
+          encoder.create(tempFile.path);
           encoderOpen = true;
           encoder.addArchiveFile(
             ArchiveFile.string(_manifestPath, _manifestJson()),
           );
           await encoder.addFile(
-            File(await LocalDatabase.instance.databasePath),
+            File(await _local.databasePath),
             _databaseEntryPath,
           );
 
@@ -217,76 +254,29 @@ class DataBackupService {
             await encoder.close();
           }
         }
-
-        final bytes = await tempFile!.readAsBytes();
-        final targetPath = await FilePicker.saveFile(
-          dialogTitle: 'Export RecordMyTime data',
-          fileName: _defaultBackupFileName(),
-          type: FileType.custom,
-          allowedExtensions: const ['zip'],
-          bytes: bytes,
-        );
-        if (targetPath == null) {
-          return null;
-        }
-        return DataBackupResult(path: targetPath, sizeBytes: bytes.length);
       });
-      return result;
-    } finally {
-      final cleanupErrors = <String>[];
-      Future<void> step(String label, FutureOr<void> Function() action) async {
-        try {
-          await action();
-        } catch (error) {
-          cleanupErrors.add('$label: $error');
-        }
-      }
-
-      await step('sync', () async {
-        if (syncPaused) {
-          await CloudSyncService.instance.leaveMaintenance(aborted: true);
-        }
-      });
-      await step('writeGate', () async {
-        if (maintenanceLocked) AppMaintenance.unlock();
-      });
-      await step('databaseLease', () async {
-        if (databaseLease != null) {
-          LocalDatabase.instance.endExclusiveMaintenance(databaseLease);
-        }
-      });
-      await step('native', () async {
-        if (nativePaused) await _resumeAndroidWriters();
-      });
-      await step('tempFile', () async {
-        final file = tempFile;
-        if (file != null) {
-          await file.delete().catchError((_) => file);
-        }
-      });
-      if (cleanupErrors.isNotEmpty) {
-        throw DataBackupException(
-          'Export cleanup failed: ${cleanupErrors.join("; ")}',
-        );
-      }
-    }
-  }
-
-  Future<DataRestoreResult?> importAllData() async {
-    if (_restoreInProgress || _exportInProgress) {
-      throw const DataBackupException(
-        'Another restore or export is already in progress.',
+      // The ZIP is now independent of the live store. Never hold writer
+      // permissions while waiting on the system file picker.
+      final bytes = await tempFile.readAsBytes();
+      final targetPath = await FilePicker.saveFile(
+        dialogTitle: 'Export RecordMyTime data',
+        fileName: _defaultBackupFileName(),
+        type: FileType.custom,
+        allowedExtensions: const ['zip'],
+        bytes: bytes,
       );
-    }
-    _restoreInProgress = true;
-    try {
-      return await _importAllDataImpl();
+      if (targetPath == null) {
+        return null;
+      }
+      return DataBackupResult(path: targetPath, sizeBytes: bytes.length);
     } finally {
-      _restoreInProgress = false;
+      if (await tempFile.exists()) {
+        await tempFile.delete().catchError((_) => tempFile);
+      }
     }
-  }
+  });
 
-  Future<DataRestoreResult?> _importAllDataImpl() async {
+  Future<DataRestoreResult?> importAllData() => _single(() async {
     final result = await FilePicker.pickFiles(
       dialogTitle: 'Import RecordMyTime data',
       type: FileType.custom,
@@ -299,12 +289,6 @@ class DataBackupService {
     }
 
     final archive = await _readArchive(pickedPath);
-    var journalWritten = false;
-    var committed = false;
-    var syncPaused = false;
-    var maintenanceLocked = false;
-    LocalDatabaseLease? databaseLease;
-    var nativePaused = false;
     try {
       await _validateManifest(archive);
       final databaseEntry = archive.findFile(_databaseEntryPath);
@@ -316,35 +300,11 @@ class DataBackupService {
 
       final basePath = await ManagedFilePaths.basePath();
       final knowledgePath = p.join(basePath, ManagedFilePaths.knowledgeDirName);
-      final databasePath = await LocalDatabase.instance.databasePath;
+      final databasePath = await _local.databasePath;
 
-      // Lock order: sync maintenance -> app write drain -> native pause ->
-      // database maintenance lease -> journal lock. Holding the journal lock
-      // while waiting for writers would deadlock their DB-getter recovery.
-      await CloudSyncService.instance.enterMaintenance();
-      syncPaused = true;
-      try {
-        await AppMaintenance.lockAndDrain(timeout: maintenanceDrainTimeout);
-      } catch (_) {
-        throw const DataBackupException(
-          'Could not pause local writes before restoring.',
-        );
-      }
-      maintenanceLocked = true;
-      nativePaused = await _pauseAndroidWriters();
-      databaseLease = await LocalDatabase.instance.beginExclusiveMaintenance();
-      final lease = databaseLease;
-
-      return await RestoreJournal.runWithJournalLock((journalLease) async {
-        late Map<String, dynamic> journal;
-        await LocalDatabase.instance.close();
-        await NotePersistenceService.closeBackup();
-        await RestoreJournal.recoverIfNeeded(
-          basePath: basePath,
-          lease: journalLease,
-        );
+      return await _withSnapshot(basePath, (lease, journalLease) async {
         await RestoreJournal.deleteDirectory(basePath);
-        journal = <String, dynamic>{
+        final journal = <String, dynamic>{
           'format_version': 1,
           'phase': 'staging',
           'created_at': DateTime.now().toUtc().toIso8601String(),
@@ -354,7 +314,6 @@ class DataBackupService {
           'had_knowledge': false,
         };
         await RestoreJournal.writeJournal(basePath, journal);
-        journalWritten = true;
         RestoreJournal.beginSwitch();
         try {
           final stagedDatabase = File(RestoreJournal.newDatabasePath(basePath));
@@ -378,7 +337,7 @@ class DataBackupService {
           final hadKnowledge = await Directory(knowledgePath).exists();
           journal['had_database'] = hadDatabase;
           journal['had_knowledge'] = hadKnowledge;
-          journal['phase'] = 'prepared';
+          journal['phase'] = 'copying_database';
           await RestoreJournal.writeJournal(basePath, journal);
 
           final oldDatabaseDir = Directory(
@@ -391,13 +350,13 @@ class DataBackupService {
               RestoreJournal.oldDatabaseCompleteMarker(basePath),
             ).writeAsString('1', flush: true);
           }
-          journal['phase'] = 'old_database_saved';
-          await RestoreJournal.writeJournal(basePath, journal);
           await _stage('oldBackedUp');
 
           await RestoreJournal.writeMarker(
             RestoreJournal.databaseTouchedMarker(basePath),
           );
+          journal['phase'] = 'old_database_saved';
+          await RestoreJournal.writeJournal(basePath, journal);
           await _stage('beforeDatabaseReplace');
           await _installDatabase(stagedDatabase, databasePath);
           journal['phase'] = 'database_replaced';
@@ -435,16 +394,13 @@ class DataBackupService {
           journal['phase'] = 'verified';
           await RestoreJournal.writeJournal(basePath, journal);
           await _stage('beforeReopen');
-          final reopened = await LocalDatabase.instance.runExclusive(
-            lease,
-            () => LocalDatabase.instance.database,
-          );
-          await reopened.rawQuery('SELECT 1');
+          await _local.runExclusive(lease, () async {
+            await (await _local.database).rawQuery('SELECT 1');
+          });
           await _stage('afterReopen');
 
           journal['phase'] = 'committed';
           await RestoreJournal.writeJournal(basePath, journal);
-          committed = true;
           try {
             await RestoreJournal.cleanupCommitted(basePath);
           } catch (_) {
@@ -452,94 +408,32 @@ class DataBackupService {
           }
           return DataRestoreResult(path: pickedPath);
         } catch (error) {
-          RestoreRecoveryException? recoveryError;
-          if (!committed && journalWritten) {
-            try {
-              await LocalDatabase.instance.close();
-              await NotePersistenceService.closeBackup();
-              await RestoreJournal.rollbackTrustedInProcess(
-                basePath,
-                journal,
-                journalLease,
-              );
-            } on RestoreRecoveryException catch (recovery) {
-              recoveryError = recovery;
-            } catch (_) {
-              // Keep the journal and old copies for the next startup recovery.
-            }
-          } else if (!journalWritten) {
-            await RestoreJournal.deleteDirectory(basePath).catchError((_) {});
-          }
-          if (recoveryError != null) {
-            throw DataBackupException(recoveryError.message);
-          }
-          if (error is DataBackupException) {
-            rethrow;
-          }
-          throw const DataBackupException('Could not restore the backup.');
-        } finally {
-          final innerErrors = <String>[];
           try {
-            if (journalWritten) RestoreJournal.endSwitch();
-          } catch (error) {
-            innerErrors.add('journalSwitch: $error');
-          }
-          try {
-            if (!committed && !journalWritten) {
-              await RestoreJournal.deleteDirectory(basePath).catchError((_) {});
-            }
-          } catch (error) {
-            innerErrors.add('staging: $error');
-          }
-          if (innerErrors.isNotEmpty) {
-            throw DataBackupException(
-              'Restore cleanup failed: ${innerErrors.join("; ")}',
+            await _local.runExclusive(lease, _local.close);
+            await NotePersistenceService.closeBackup();
+            await RestoreJournal.rollbackTrustedInProcess(
+              basePath,
+              journal,
+              journalLease,
+            );
+          } on RestoreRecoveryException catch (recovery) {
+            throw DataBackupException(recovery.message);
+          } catch (_) {
+            // Retain the journal and copies for startup recovery.
+            throw const DataBackupException(
+              'Restore interrupted; recovery pending.',
             );
           }
+          if (error is DataBackupException) rethrow;
+          throw const DataBackupException('Could not restore the backup.');
+        } finally {
+          RestoreJournal.endSwitch();
         }
-      });
+      }, restoring: true);
     } finally {
-      final cleanupErrors = <String>[];
-      Future<void> step(String label, FutureOr<void> Function() action) async {
-        try {
-          await action();
-        } catch (error) {
-          cleanupErrors.add('$label: $error');
-        }
-      }
-
-      await step('sync', () async {
-        if (syncPaused) {
-          await CloudSyncService.instance.leaveMaintenance(aborted: !committed);
-        }
-      });
-      await step('writeGate', () async {
-        if (maintenanceLocked) AppMaintenance.unlock();
-      });
-      await step('databaseLease', () async {
-        if (databaseLease != null) {
-          LocalDatabase.instance.endExclusiveMaintenance(databaseLease);
-        }
-      });
-      await step('native', () async {
-        if (nativePaused) {
-          await _resumeAndroidWriters();
-        }
-      });
-      for (final file in archive.files) {
-        try {
-          file.closeSync();
-        } catch (error) {
-          cleanupErrors.add('archive: $error');
-        }
-      }
-      if (cleanupErrors.isNotEmpty) {
-        throw DataBackupException(
-          'Restore cleanup failed: ${cleanupErrors.join("; ")}',
-        );
-      }
+      await archive.clear();
     }
-  }
+  });
 
   Future<Archive> _readArchive(String path) async {
     try {
@@ -613,7 +507,12 @@ class DataBackupService {
 
       db = await openDatabase(databaseFile.path);
       await _validateSchema(db);
-      await _normalizeAndValidateFilePaths(db, knowledgeDirectory, basePath);
+      await _validateAttachments(
+        db,
+        knowledgeDirectory,
+        basePath,
+        normalize: true,
+      );
       await _checkIntegrity(db);
     } catch (error) {
       if (error is DataBackupException) rethrow;
@@ -651,33 +550,39 @@ class DataBackupService {
     }
   }
 
-  Future<void> _normalizeAndValidateFilePaths(
+  Future<void> _validateAttachments(
     Database db,
     Directory knowledgeDirectory,
-    String basePath,
-  ) async {
+    String basePath, {
+    bool normalize = false,
+  }) async {
+    try {
+      await NoteMedia.validateAll(db);
+    } catch (_) {
+      throw const DataBackupException(
+        'The backup contains missing or damaged note attachments.',
+      );
+    }
     final rows = await db.query(
       'file_items',
       columns: ['id', 'local_path', 'markdown_path'],
     );
     for (final row in rows) {
-      final rawLocal = '${row['local_path'] ?? ''}';
-      final rawMarkdown = '${row['markdown_path'] ?? ''}';
-      final local = await _normalizeRestoredPath(
-        rawLocal,
-        knowledgeDirectory,
-        basePath,
-      );
-      final markdown = await _normalizeRestoredPath(
-        rawMarkdown,
-        knowledgeDirectory,
-        basePath,
-      );
-      if (local != rawLocal || markdown != rawMarkdown) {
+      final changes = <String, String>{};
+      for (final field in ['local_path', 'markdown_path']) {
+        final value = '${row[field] ?? ''}';
+        final path = await _normalizeRestoredPath(
+          value,
+          knowledgeDirectory,
+          basePath,
+        );
+        if (normalize && path != value) changes[field] = path;
+      }
+      if (changes.isNotEmpty) {
         await db.update(
           'file_items',
-          {'local_path': local, 'markdown_path': markdown},
-          where: 'id = ?',
+          changes,
+          where: 'id=?',
           whereArgs: [row['id']],
         );
       }
@@ -720,28 +625,11 @@ class DataBackupService {
       db = await openDatabase(databasePath, readOnly: true);
       await _checkIntegrity(db);
       await _validateSchema(db);
-      final rows = await db.query(
-        'file_items',
-        columns: ['id', 'local_path', 'markdown_path'],
+      await _validateAttachments(
+        db,
+        Directory(knowledgePath),
+        p.dirname(knowledgePath),
       );
-      for (final row in rows) {
-        for (final value in [row['local_path'], row['markdown_path']]) {
-          final stored = ManagedFilePaths.normalizeStored('${value ?? ''}');
-          if (stored.isEmpty) continue;
-          if (!ManagedFilePaths.isSafeKnowledgeRelative(stored)) {
-            throw const DataBackupException(
-              'The restored database has an invalid attachment reference.',
-            );
-          }
-          final parts = p.posix.split(stored);
-          final file = File(p.joinAll([knowledgePath, ...parts.skip(1)]));
-          if (!await file.exists()) {
-            throw const DataBackupException(
-              'The restored database references a missing attachment.',
-            );
-          }
-        }
-      }
     } catch (error) {
       if (error is DataBackupException) rethrow;
       throw const DataBackupException(

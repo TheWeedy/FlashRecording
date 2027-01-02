@@ -28,7 +28,7 @@ object ShareOcrScheduler {
     fun enterMaintenance(context: Context): Boolean {
         val app = context.applicationContext
         synchronized(lock) {
-            if (running) return false
+            if (running || paused) return false
             paused = true
             val js = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             if (js != null) {
@@ -42,7 +42,9 @@ object ShareOcrScheduler {
         // writes. If it cannot be drained, abort the restore instead of
         // switching underneath an active native writer.
         if (!ShareOcrWriteGate.pause()) {
-            synchronized(lock) { paused = false }
+            // Pending jobs were cancelled before draining the write gate.
+            // A timed-out pause does not get a resume call from Flutter.
+            exitMaintenance(app)
             return false
         }
         return true

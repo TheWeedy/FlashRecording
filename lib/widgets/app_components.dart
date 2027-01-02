@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../theme/app_theme.dart';
+import '../utils/app_localizations.dart';
 
 class FadeSlideIn extends StatelessWidget {
   const FadeSlideIn({
@@ -762,6 +763,105 @@ class AiMarkdownBlock extends StatelessWidget {
 
 /// Keep the sheet flush with the usable bottom; Dialog consumes IME insets once.
 class MiuixPrompt extends StatelessWidget {
+  static Future<bool> confirm(
+    BuildContext context, {
+    required String title,
+    String? message,
+    required String action,
+    String? cancel,
+  }) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (dialog) => MiuixPrompt(
+          title: Text(title),
+          content: message == null ? null : Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: Text(cancel ?? dialog.l10n.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(action),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  /// The form owns its controller. Keep validation failures in this route
+  /// instead of dismissing it or popping a parent after an asynchronous save.
+  static Future<bool> rename(
+    BuildContext context, {
+    required String title,
+    required String label,
+    required String initial,
+    required Future<void> Function(String value) save,
+  }) async {
+    var value = initial, saving = false;
+    String? error;
+    return await showDialog<bool>(
+          context: context,
+          builder: (_) => StatefulBuilder(
+            builder: (dialog, update) => PopScope(
+              canPop: !saving,
+              child: MiuixPrompt(
+                title: Text(title),
+                content: TextFormField(
+                  initialValue: initial,
+                  autofocus: true,
+                  readOnly: saving,
+                  onChanged: (text) => value = text,
+                  decoration: InputDecoration(
+                    labelText: label,
+                    errorText: error,
+                    errorMaxLines: 3,
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: saving
+                        ? null
+                        : () => Navigator.pop(dialog, false),
+                    child: Text(dialog.l10n.cancel),
+                  ),
+                  FilledButton(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            if (value.trim().isEmpty) {
+                              update(
+                                () => error = dialog.l10n.ui(
+                                  '请输入名称',
+                                  'Enter a name',
+                                  '名前を入力してください',
+                                ),
+                              );
+                              return;
+                            }
+                            update(() => saving = true);
+                            try {
+                              await save(value.trim());
+                              if (dialog.mounted) Navigator.pop(dialog, true);
+                            } catch (e) {
+                              if (dialog.mounted) {
+                                update(() {
+                                  saving = false;
+                                  error = dialog.l10n.localizeError('$e');
+                                });
+                              }
+                            }
+                          },
+                    child: Text(dialog.l10n.save),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ) ??
+        false;
+  }
+
   const MiuixPrompt({
     super.key,
     required this.title,

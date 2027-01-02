@@ -1,10 +1,10 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/sync_settings.dart';
+import 'serial_queue.dart';
 
 class SyncSettingsService {
   static const _serverUrlKey = 'sync_server_url';
@@ -15,24 +15,10 @@ class SyncSettingsService {
   static const _localRevisionKey = 'sync_local_revision';
   static const _stateKey = 'sync_local_state';
 
-  static Future<void> _writeChain = Future<void>.value();
+  static final _writes = SerialQueue();
 
   @visibleForTesting
   static Future<void> Function()? debugOnConditionalClear;
-
-  static Future<T> _enqueue<T>(Future<T> Function() action) {
-    final completer = Completer<T>();
-    _writeChain = _writeChain.then((_) async {
-      try {
-        completer.complete(await action());
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    });
-    return completer.future;
-  }
-
-  static Future<void> _settled() => _writeChain;
 
   static Map<String, Object?> _decodeState(String? raw) {
     if (raw == null || raw.isEmpty) return const {};
@@ -46,7 +32,8 @@ class SyncSettingsService {
   Future<int> _readRevision(SharedPreferences prefs) async {
     final state = _decodeState(prefs.getString(_stateKey));
     if (state.isNotEmpty) {
-      return (state['revision'] as num?)?.toInt() ?? 0;
+      final value = state['revision'];
+      return value is num ? value.toInt() : 0;
     }
     return prefs.getInt(_localRevisionKey) ?? 0;
   }
@@ -54,7 +41,7 @@ class SyncSettingsService {
   Future<DateTime?> _readChangedAt(SharedPreferences prefs) async {
     final state = _decodeState(prefs.getString(_stateKey));
     final raw = state.isNotEmpty
-        ? state['changed_at'] as String?
+        ? state['changed_at']?.toString()
         : prefs.getString(_lastLocalChangeAtKey);
     if (raw == null || raw.isEmpty) return null;
     return DateTime.tryParse(raw);
@@ -66,7 +53,7 @@ class SyncSettingsService {
     required int revision,
     required String? changedAt,
   }) async {
-    await prefs.setString(
+    final stored = await prefs.setString(
       _stateKey,
       jsonEncode({
         'dirty': dirty,
@@ -74,10 +61,11 @@ class SyncSettingsService {
         'changed_at': changedAt,
       }),
     );
+    if (!stored) throw StateError('Could not persist sync state.');
   }
 
   Future<SyncSettings> load() async {
-    await _settled();
+    await _writes.settled;
     final prefs = await SharedPreferences.getInstance();
     return SyncSettings(
       serverUrl: prefs.getString(_serverUrlKey) ?? '',
@@ -87,7 +75,7 @@ class SyncSettingsService {
   }
 
   Future<void> save(SyncSettings settings) {
-    return _enqueue(() async {
+    return _writes.run(() async {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_serverUrlKey, settings.serverUrl.trim());
       await prefs.setString(_usernameKey, settings.username.trim());
@@ -96,7 +84,7 @@ class SyncSettingsService {
   }
 
   Future<void> clear() {
-    return _enqueue(() async {
+    return _writes.run(() async {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_serverUrlKey);
       await prefs.remove(_usernameKey);
@@ -105,7 +93,7 @@ class SyncSettingsService {
   }
 
   Future<void> markLocalDirty() {
-    return _enqueue(() async {
+    return _writes.run(() async {
       final prefs = await SharedPreferences.getInstance();
       final revision = await _readRevision(prefs) + 1;
       final now = DateTime.now().toUtc().toIso8601String();
@@ -115,7 +103,7 @@ class SyncSettingsService {
   }
 
   Future<void> clearLocalDirty() {
-    return _enqueue(() async {
+    return _writes.run(() async {
       final prefs = await SharedPreferences.getInstance();
       final revision = await _readRevision(prefs);
       final changedAt = await _readChangedAt(prefs);
@@ -129,7 +117,7 @@ class SyncSettingsService {
   }
 
   Future<bool> clearLocalDirtyIfRevisionUnchanged(int expectedRevision) {
-    return _enqueue(() async {
+    return _writes.run(() async {
       final hook = debugOnConditionalClear;
       if (hook != null) await hook();
       final prefs = await SharedPreferences.getInstance();
@@ -149,13 +137,13 @@ class SyncSettingsService {
   }
 
   Future<int> currentLocalRevision() async {
-    await _settled();
+    await _writes.settled;
     final prefs = await SharedPreferences.getInstance();
     return _readRevision(prefs);
   }
 
   Future<bool> isLocalDirty() async {
-    await _settled();
+    await _writes.settled;
     final prefs = await SharedPreferences.getInstance();
     final state = _decodeState(prefs.getString(_stateKey));
     if (state.isNotEmpty) {
@@ -165,7 +153,7 @@ class SyncSettingsService {
   }
 
   Future<DateTime?> loadLastLocalChangeAt() async {
-    await _settled();
+    await _writes.settled;
     final prefs = await SharedPreferences.getInstance();
     return _readChangedAt(prefs);
   }

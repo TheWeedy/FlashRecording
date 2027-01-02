@@ -64,7 +64,7 @@ class _OcrControlsState extends State<OcrControls> {
                 if (!await saveOcrEngine(v)) throw StateError('preferences');
                 if (mounted) setState(() => mode = v);
               } catch (_) {
-                if (mounted)
+                if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
@@ -72,6 +72,7 @@ class _OcrControlsState extends State<OcrControls> {
                       ),
                     ),
                   );
+                }
               } finally {
                 if (mounted) setState(() => saving = false);
               }

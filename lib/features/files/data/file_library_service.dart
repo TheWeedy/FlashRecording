@@ -1,26 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:isolate';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
-import 'ocr_input_policy.dart';
-import 'ocr_layout.dart';
-import 'ocr_engine.dart';
-import 'dart:io';
-import 'dart:math' as math;
-
-import 'package:html/parser.dart' as html_parser;
-import 'package:html2md/html2md.dart' as html2md;
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
-import 'package:image/image.dart' as img;
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
-import 'package:pdfx/pdfx.dart' as pdfx;
-import 'package:reader_mode/reader_mode.dart' as reader_mode;
 import 'package:sqflite/sqflite.dart';
-import 'package:syncfusion_flutter_pdf/pdf.dart' as syncfusion_pdf;
 
-import '../../../app_info.dart';
 import '../../../models/file_item.dart';
 import '../../../utils/ai_service.dart';
 import '../../../utils/app_maintenance.dart';
@@ -29,17 +16,13 @@ import '../../../utils/deleted_record_service.dart';
 import '../../../utils/local_database.dart';
 import '../../../utils/managed_file_cleanup.dart';
 import '../../../utils/managed_file_paths.dart';
+import '../../../utils/storage/knowledge_files.dart';
+import 'document_extractor.dart' as documents;
+import 'ocr_engine.dart' show OcrReview;
+import 'web_capture.dart' as web;
 
-enum ImageOcrLanguageMode { chineseEnglish, japaneseEnglish, englishOnly }
-
-class FileLibraryException implements Exception {
-  const FileLibraryException(this.message);
-
-  final String message;
-
-  @override
-  String toString() => message;
-}
+export '../../../utils/storage/knowledge_files.dart' show FileLibraryException;
+export 'document_extractor.dart' show ImageOcrLanguageMode;
 
 class FileTitleBatchResult {
   const FileTitleBatchResult({
@@ -70,30 +53,20 @@ class FileLibraryService {
   @visibleForTesting
   static Future<void> Function()? debugOnAfterMarkdownPublishCommit;
 
-  static int _markdownFileSequence = 0;
-
-  bool get supportsImageOcr => Platform.isAndroid || Platform.isIOS;
+  bool get supportsImageOcr => documents.supportsImageOcr;
+  static Future<List<String>> readPdfPages(File file) =>
+      documents.readPdfPages(file);
 
   Future<List<FileItem>> loadItems({
     String query = '',
     String? tagId,
     bool archived = false,
   }) async {
-    final db = await LocalDatabase.instance.database;
-    final rows = await db.query(
-      'file_items',
-      where: archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL',
-      orderBy: 'updated_at DESC',
-    );
-    final tagsByItemId = await _loadTagsByItemId(
-      db,
-      rows.map((row) => row['id'] as String),
-    );
-    final basePath = await ManagedFilePaths.basePath();
     final all = <FileItem>[];
-    for (final row in rows) {
-      final itemId = row['id'] as String;
-      final item = _mapItem(row, tagsByItemId[itemId] ?? const [], basePath);
+    final items = await _itemsWhere(
+      archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL',
+    );
+    for (final item in items) {
       if (tagId != null && !item.tags.any((tag) => tag.id == tagId)) {
         continue;
       }
@@ -114,42 +87,32 @@ class FileLibraryService {
     return rows.map(_mapTag).toList();
   }
 
-  Future<FileItem?> findById(String id) async {
-    final db = await LocalDatabase.instance.database;
-    final rows = await db.query(
-      'file_items',
-      where: 'id = ?',
-      whereArgs: [id],
-      limit: 1,
-    );
-    if (rows.isEmpty) {
-      return null;
-    }
-    final tagsByItemId = await _loadTagsByItemId(db, [id]);
-    return _mapItem(
-      rows.first,
-      tagsByItemId[id] ?? const [],
-      await ManagedFilePaths.basePath(),
-    );
-  }
+  Future<FileItem?> findById(String id) async =>
+      (await _itemsWhere('id=?', [id])).firstOrNull;
 
-  Future<List<FileItem>> loadAiTitlePendingItems() async {
+  Future<List<FileItem>> loadAiTitlePendingItems() =>
+      _itemsWhere('archived_at IS NULL AND ai_title_generated_at IS NULL');
+
+  Future<List<FileItem>> _itemsWhere(
+    String where, [
+    List<Object?>? args,
+  ]) async {
     final db = await LocalDatabase.instance.database;
     final rows = await db.query(
       'file_items',
-      // Title generation is one-shot; metadata updates must not requeue items.
-      where: 'archived_at IS NULL AND ai_title_generated_at IS NULL',
+      where: where,
+      whereArgs: args,
       orderBy: 'updated_at DESC',
     );
-    final tagsByItemId = await _loadTagsByItemId(
+    if (rows.isEmpty) return [];
+    final tags = await _loadTagsByItemId(
       db,
       rows.map((row) => row['id'] as String),
     );
-    final basePath = await ManagedFilePaths.basePath();
-    return rows.map((row) {
-      final itemId = row['id'] as String;
-      return _mapItem(row, tagsByItemId[itemId] ?? const [], basePath);
-    }).toList();
+    final base = await ManagedFilePaths.basePath();
+    return [
+      for (final row in rows) _mapItem(row, tags[row['id']] ?? const [], base),
+    ];
   }
 
   Future<FileTitleBatchResult> generateAiTitlesForPendingFiles() {
@@ -176,40 +139,70 @@ class FileLibraryService {
     return AppMaintenance.guardWrite(() async {
       final now = DateTime.now();
       final id = _newId();
-      final directory = await _ensureDirectory('text');
-      final file = File(p.join(directory.path, '$id.md'));
       final normalizedTitle = title.trim().isEmpty
           ? _firstLine(content, fallback: 'Untitled text')
           : title.trim();
       final markdown = '# $normalizedTitle\n\n$content';
-      try {
-        await file.writeAsString(markdown, flush: true);
-        final item = FileItem(
-          id: id,
-          title: normalizedTitle,
-          kind: FileItemKind.text,
-          mimeType: 'text/markdown',
-          originalUrl: '',
-          localPath: file.path,
-          markdownPath: file.path,
-          plainTextPreview: _preview(content),
-          sizeBytes: await file.length(),
-          createdAt: now,
-          updatedAt: now,
-          tags: const [],
-        );
-        if (debugOnAddTextBeforeUpsert != null) {
-          await debugOnAddTextBeforeUpsert!.call();
-        }
-        await _upsertItem(item);
-        return item;
-      } catch (_) {
-        try {
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
-        rethrow;
-      }
+      return _createItem(
+        id: id,
+        kind: FileItemKind.text,
+        title: normalizedTitle,
+        mimeType: 'text/markdown',
+        created: now,
+        markdown: markdown,
+        text: content,
+      );
     });
+  }
+
+  // One publication and cleanup path for typed text, captures, and imports.
+  Future<FileItem> _createItem({
+    required String id,
+    required FileItemKind kind,
+    required String title,
+    required String mimeType,
+    required DateTime created,
+    File? original,
+    String? markdown,
+    String? text,
+    String url = '',
+  }) async {
+    File? written;
+    try {
+      if (markdown != null) {
+        final dir = await KnowledgeFiles.directory(
+          kind == FileItemKind.web ? 'web_markdown' : 'text',
+        );
+        final file = File(p.join(dir.path, '$id.md'));
+        await file.create(exclusive: true);
+        written = file;
+        await file.writeAsString(markdown, flush: true);
+      }
+      final local = original ?? (kind == FileItemKind.text ? written : null);
+      final item = FileItem(
+        id: id,
+        title: title,
+        kind: kind,
+        mimeType: mimeType,
+        originalUrl: url,
+        localPath: local?.path ?? '',
+        markdownPath:
+            written?.path ?? (kind == FileItemKind.text ? original!.path : ''),
+        plainTextPreview: text == null ? '${kind.label} file' : _preview(text),
+        sizeBytes: await (original ?? written!).length(),
+        createdAt: created,
+        updatedAt: created,
+        tags: const [],
+      );
+      if (original == null && kind == FileItemKind.text) {
+        await debugOnAddTextBeforeUpsert?.call();
+      }
+      await _upsertItem(item);
+      return item;
+    } catch (_) {
+      if (written != null) await _cleanupUnpublishedFile(written);
+      rethrow;
+    }
   }
 
   Future<FileItem> addSharedText(String input) async {
@@ -217,7 +210,7 @@ class FileLibraryService {
     if (trimmed.isEmpty) {
       throw const FileLibraryException('Enter a webpage URL first.');
     }
-    final sharedWebpage = _parseSharedWebpageText(trimmed);
+    final sharedWebpage = web.parseShared(trimmed);
     if (sharedWebpage != null) {
       return addWebpage(
         sharedWebpage.url,
@@ -246,11 +239,10 @@ class FileLibraryService {
         final client = HttpClient()
           ..connectionTimeout = const Duration(seconds: 15);
         try {
-          final html = await _downloadWebpage(
-            client,
-            source,
-          ).timeout(const Duration(seconds: 40));
-          final capture = await _captureMarkdown(html: html, url: source);
+          final html = await web
+              .download(client, source)
+              .timeout(const Duration(seconds: 40));
+          final capture = await web.capture(html: html, url: source);
           if (capture.plainText.trim().isEmpty) {
             throw const FileLibraryException(
               'No readable text. Try Live Web capture.',
@@ -271,18 +263,18 @@ class FileLibraryService {
 
   Future<FileItem> addWebpage(String inputUrl, {String? titleHint}) {
     return AppMaintenance.guardWrite(() async {
-      final sharedWebpage = _parseSharedWebpageText(inputUrl.trim());
-      final url = _normalizeUrl(sharedWebpage?.url ?? inputUrl);
+      final sharedWebpage = web.parseShared(inputUrl.trim());
+      final url = web.normalizeUrl(sharedWebpage?.url ?? inputUrl);
       final effectiveTitleHint = (titleHint?.trim().isNotEmpty ?? false)
           ? titleHint!.trim()
           : sharedWebpage?.title;
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 20);
       try {
-        final html = await _downloadWebpage(client, url);
+        final html = await web.download(client, url);
         return _saveCapturedWebpage(
           url: url,
-          captured: await _captureMarkdown(
+          captured: await web.capture(
             html: html,
             url: url,
             titleOverride: effectiveTitleHint,
@@ -291,7 +283,7 @@ class FileLibraryService {
       } on SocketException {
         return _saveCapturedWebpage(
           url: url,
-          captured: _fallbackWebpageCapture(
+          captured: web.fallback(
             url: url,
             titleOverride: effectiveTitleHint,
             reason: 'Could not reach this webpage.',
@@ -302,7 +294,7 @@ class FileLibraryService {
       } on FileLibraryException catch (error) {
         return _saveCapturedWebpage(
           url: url,
-          captured: _fallbackWebpageCapture(
+          captured: web.fallback(
             url: url,
             titleOverride: effectiveTitleHint,
             reason: error.message,
@@ -321,16 +313,16 @@ class FileLibraryService {
     String? title,
   }) {
     return AppMaintenance.guardWrite(() async {
-      final url = _normalizeUrl(
+      final url = web.normalizeUrl(
         sourceUrl.trim().isNotEmpty ? sourceUrl : inputUrl,
       );
-      final captured = await _captureMarkdown(
+      final captured = await web.capture(
         html: html,
         url: url,
         titleOverride: title,
         statusOverride: 'background_webview_dom',
       );
-      if (!_hasEnoughCapturedText(captured)) {
+      if (!web.hasEnoughText(captured)) {
         throw const FileLibraryException(
           'The background browser did not expose enough readable text yet.',
         );
@@ -347,13 +339,13 @@ class FileLibraryService {
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 20);
       try {
-        final html = await _downloadWebpage(client, item.originalUrl);
-        final captured = await _captureMarkdown(
+        final html = await web.download(client, item.originalUrl);
+        final captured = await web.capture(
           html: html,
           url: item.originalUrl,
           statusOverride: 'network_refresh',
         );
-        if (!_hasEnoughCapturedText(captured)) {
+        if (!web.hasEnoughText(captured)) {
           throw const FileLibraryException(
             'The refreshed page did not contain enough readable text. Try Live Web capture after the page finishes loading.',
           );
@@ -381,74 +373,19 @@ class FileLibraryService {
       if (item.kind != FileItemKind.web) {
         throw const FileLibraryException('This item is not a webpage.');
       }
-      final captured = await _captureMarkdown(
+      final captured = await web.capture(
         html: html,
         url: sourceUrl,
         titleOverride: title,
         statusOverride: 'live_web_dom',
       );
-      if (!_hasEnoughCapturedText(captured)) {
+      if (!web.hasEnoughText(captured)) {
         throw const FileLibraryException(
           'The live page did not expose enough readable text yet. Wait for the article to finish loading, scroll once if needed, then try again.',
         );
       }
       return _replaceWebpageMarkdown(item: item, captured: captured);
     });
-  }
-
-  Future<String> _downloadWebpage(HttpClient client, String url) async {
-    final attempts = [
-      _WebRequestProfile(
-        userAgent: 'RecordMyTime/$appVersion',
-        referer: Uri.parse(url).origin,
-      ),
-      _WebRequestProfile(
-        userAgent:
-            'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 '
-            'MicroMessenger/8.0.47',
-        referer: 'https://mp.weixin.qq.com/',
-      ),
-    ];
-    FileLibraryException? lastError;
-    for (final profile in attempts) {
-      try {
-        final request = await client.getUrl(Uri.parse(url));
-        request.headers.set(HttpHeaders.userAgentHeader, profile.userAgent);
-        request.headers.set(
-          HttpHeaders.acceptHeader,
-          'text/html,application/xhtml+xml',
-        );
-        request.headers.set(
-          HttpHeaders.acceptLanguageHeader,
-          'zh-CN,zh;q=0.9,en;q=0.7',
-        );
-        request.headers.set(HttpHeaders.refererHeader, profile.referer);
-        final response = await request.close();
-        if (response.headers.contentType?.mimeType == 'application/pdf' ||
-            response.headers.contentType?.primaryType == 'image') {
-          throw const FileLibraryException(
-            'This link points to a file, not an HTML page.',
-          );
-        }
-        final html = await response.transform(utf8.decoder).join();
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          if (_looksBlockedPage(html)) {
-            lastError = const FileLibraryException(
-              'The webpage appears to be blocked by anti-bot protection.',
-            );
-            continue;
-          }
-          return html;
-        }
-        lastError = FileLibraryException(
-          'Webpage download failed with status ${response.statusCode}.',
-        );
-      } on SocketException {
-        lastError = const FileLibraryException('Could not reach this webpage.');
-      }
-    }
-    throw lastError ?? const FileLibraryException('Webpage download failed.');
   }
 
   Future<FileItem> addFile(
@@ -495,170 +432,49 @@ class FileLibraryService {
       }
       final kind = _kindForMime(detectedMime, name);
       final ext = p.extension(name);
-      final directory = await _ensureDirectory('files');
+      final directory = await KnowledgeFiles.directory('files');
       final safeName = _safeFilename(
         '${id}_${p.basenameWithoutExtension(name)}$ext',
       );
       final copied = await source.copy(p.join(directory.path, safeName));
       try {
+        String? text, markdown;
+        var title = name;
         if (kind == FileItemKind.pdf && sharedName == null) {
-          return await _addCopiedPdf(
-            id: id,
-            copied: copied,
-            originalName: name,
-            mimeType: detectedMime.isEmpty ? 'application/pdf' : detectedMime,
-            createdAt: now,
+          final pdf = await documents.extractPdf(copied, name);
+          text = pdf.plainText;
+          markdown = pdf.markdown;
+        } else if (kind == FileItemKind.image &&
+            supportsImageOcr &&
+            sharedName == null) {
+          final ocr = await documents.extractImage(
+            copied,
+            name,
+            languageMode: documents.ImageOcrLanguageMode.chineseEnglish,
           );
+          title = ocr.suggestedTitle;
+          text = ocr.plainText;
+          markdown = ocr.markdown;
+        } else if (kind == FileItemKind.text) {
+          text = await copied.readAsString().catchError((_) => '');
         }
-        if (kind == FileItemKind.image) {
-          final originalName = name;
-          if (supportsImageOcr && sharedName == null) {
-            return await _addCopiedImage(
-              id: id,
-              copied: copied,
-              originalName: originalName,
-              mimeType: detectedMime,
-              createdAt: now,
-            );
-          }
-          return await _addCopiedImageWithoutOcr(
-            id: id,
-            copied: copied,
-            originalName: originalName,
-            mimeType: detectedMime,
-            createdAt: now,
-          );
-        }
-        final textContent = kind == FileItemKind.text
-            ? await copied.readAsString().catchError((_) => '')
-            : '';
-        final item = FileItem(
+        return await _createItem(
           id: id,
-          title: name,
+          title: title,
           kind: kind,
-          mimeType: detectedMime,
-          originalUrl: '',
-          localPath: copied.path,
-          markdownPath: kind == FileItemKind.text ? copied.path : '',
-          plainTextPreview: kind == FileItemKind.text
-              ? _preview(textContent)
-              : '${kind.label} file',
-          sizeBytes: await copied.length(),
-          createdAt: now,
-          updatedAt: now,
-          tags: const [],
+          mimeType: kind == FileItemKind.pdf && detectedMime.isEmpty
+              ? 'application/pdf'
+              : detectedMime,
+          original: copied,
+          created: now,
+          markdown: markdown,
+          text: text,
         );
-        await _upsertItem(item);
-        return item;
       } catch (_) {
-        try {
-          if (await copied.exists()) await copied.delete();
-        } catch (_) {}
+        await _cleanupUnpublishedFile(copied);
         rethrow;
       }
     });
-  }
-
-  Future<FileItem> _addCopiedImage({
-    required String id,
-    required File copied,
-    required String originalName,
-    required String mimeType,
-    required DateTime createdAt,
-  }) async {
-    final extracted = await _extractImageOcrMarkdown(
-      copied,
-      originalName,
-      languageMode: ImageOcrLanguageMode.chineseEnglish,
-    );
-    final directory = await _ensureDirectory('text');
-    final markdownFile = File(p.join(directory.path, '$id.md'));
-    final ocrTitle = extracted.suggestedTitle;
-    try {
-      await markdownFile.writeAsString(extracted.markdown, flush: true);
-      final item = FileItem(
-        id: id,
-        title: ocrTitle,
-        kind: FileItemKind.image,
-        mimeType: mimeType,
-        originalUrl: '',
-        localPath: copied.path,
-        markdownPath: markdownFile.path,
-        plainTextPreview: _preview(extracted.plainText),
-        sizeBytes: await copied.length(),
-        createdAt: createdAt,
-        updatedAt: createdAt,
-        tags: const [],
-      );
-      await _upsertItem(item);
-      return item;
-    } catch (_) {
-      try {
-        if (await markdownFile.exists()) await markdownFile.delete();
-      } catch (_) {}
-      rethrow;
-    }
-  }
-
-  Future<FileItem> _addCopiedImageWithoutOcr({
-    required String id,
-    required File copied,
-    required String originalName,
-    required String mimeType,
-    required DateTime createdAt,
-  }) async {
-    final item = FileItem(
-      id: id,
-      title: originalName,
-      kind: FileItemKind.image,
-      mimeType: mimeType,
-      originalUrl: '',
-      localPath: copied.path,
-      markdownPath: '',
-      plainTextPreview: '${FileItemKind.image.label} file',
-      sizeBytes: await copied.length(),
-      createdAt: createdAt,
-      updatedAt: createdAt,
-      tags: const [],
-    );
-    await _upsertItem(item);
-    return item;
-  }
-
-  Future<FileItem> _addCopiedPdf({
-    required String id,
-    required File copied,
-    required String originalName,
-    required String mimeType,
-    required DateTime createdAt,
-  }) async {
-    final extracted = await _extractPdfMarkdown(copied, originalName);
-    final directory = await _ensureDirectory('text');
-    final markdownFile = File(p.join(directory.path, '$id.md'));
-    try {
-      await markdownFile.writeAsString(extracted.markdown, flush: true);
-      final item = FileItem(
-        id: id,
-        title: originalName,
-        kind: FileItemKind.pdf,
-        mimeType: mimeType,
-        originalUrl: '',
-        localPath: copied.path,
-        markdownPath: markdownFile.path,
-        plainTextPreview: _preview(extracted.plainText),
-        sizeBytes: await copied.length(),
-        createdAt: createdAt,
-        updatedAt: createdAt,
-        tags: const [],
-      );
-      await _upsertItem(item);
-      return item;
-    } catch (_) {
-      try {
-        if (await markdownFile.exists()) await markdownFile.delete();
-      } catch (_) {}
-      rethrow;
-    }
   }
 
   Future<void> processSharedFile(String id) {
@@ -697,7 +513,7 @@ class FileLibraryService {
 
   static const sharedWebFailure =
       'Webpage capture failed. Retry or open Live Web.';
-  static const sharedOcrFailure = 'Background OCR failed. Try updating OCR.';
+  static const sharedOcrFailure = documents.sharedOcrFailure;
 
   Future<FileItem> refreshPdfMarkdown(FileItem item, {bool shared = false}) {
     return AppMaintenance.guardWrite(
@@ -716,7 +532,7 @@ class FileLibraryService {
     if (!await file.exists()) {
       throw const FileLibraryException('The stored PDF file is missing.');
     }
-    final extracted = await _extractPdfMarkdown(
+    final extracted = await documents.extractPdf(
       file,
       item.title,
       shared: shared,
@@ -725,7 +541,7 @@ class FileLibraryService {
         (!extracted.hasText && item.markdownPath.isNotEmpty)) {
       throw const FileLibraryException('Could not extract text from this PDF.');
     }
-    final markdownFile = await _writeUniqueMarkdown(
+    final markdownFile = await KnowledgeFiles.markdown(
       itemId: item.id,
       preferredPath: item.markdownPath,
       directoryName: 'text',
@@ -736,210 +552,6 @@ class FileLibraryService {
       newFile: markdownFile,
       plainTextPreview: _preview(extracted.plainText),
       sizeBytes: null,
-      updatedAt: DateTime.now().toIso8601String(),
-    );
-  }
-
-  Future<_ExtractedPdf> _extractPdfMarkdown(
-    File file,
-    String title, {
-    bool shared = false,
-  }) async {
-    final pages = await Isolate.run(() => readPdfPages(file));
-    final selectable = _selectableMarkdown(file, title, pages);
-    if (!supportsImageOcr ||
-        pages.isNotEmpty && pages.every((s) => s.isNotEmpty)) {
-      if (shared && selectable.failed) {
-        throw const FileLibraryException(sharedOcrFailure);
-      }
-      return selectable;
-    }
-
-    final capturedAt = DateTime.now().toIso8601String();
-    pdfx.PdfDocument? document;
-    final pageSections = <String>[];
-    final plainTextParts = <String>[];
-    final failures = <String>[];
-    try {
-      document = await pdfx.PdfDocument.openFile(file.path);
-      final directory = await _ensureDirectory('pdf_pages');
-      for (
-        var pageNumber = 1;
-        pageNumber <= document.pagesCount;
-        pageNumber++
-      ) {
-        final text = pages.elementAtOrNull(pageNumber - 1) ?? '';
-        if (text.isNotEmpty) {
-          pageSections.add('## Page $pageNumber\n\n$text');
-          plainTextParts.add(text);
-          continue;
-        }
-        pdfx.PdfPage? page;
-        File? pageImageFile;
-        try {
-          page = await document.getPage(pageNumber);
-          final renderScale = pdfOcrScale(page.width, page.height);
-          final rendered = await page.render(
-            width: page.width * renderScale,
-            height: page.height * renderScale,
-            format: pdfx.PdfPageImageFormat.jpeg,
-            quality: 95,
-          );
-          if (rendered == null) {
-            throw const FileLibraryException('Render returned empty image');
-          }
-          pageImageFile = File(
-            p.join(
-              directory.path,
-              '${p.basenameWithoutExtension(file.path)}_page_$pageNumber.jpg',
-            ),
-          );
-          await pageImageFile.writeAsBytes(rendered.bytes, flush: true);
-          final extracted = await _extractImageOcrMarkdown(
-            pageImageFile,
-            '$title - page $pageNumber',
-            screenshot: false,
-            shared: shared,
-            languageMode: ImageOcrLanguageMode.chineseEnglish,
-          );
-          final pageText = extracted.hasText ? extracted.plainText.trim() : '';
-          final body = pageText.isEmpty
-              ? 'No text was recognized on this page.'
-              : pageText;
-          pageSections.add('## Page $pageNumber\n\n$body');
-          if (pageText.isNotEmpty) plainTextParts.add(pageText);
-        } catch (error) {
-          failures.add('page $pageNumber: $error');
-          pageSections.add(
-            '## Page $pageNumber\n\nText recognition failed on this page.',
-          );
-        } finally {
-          await page?.close().catchError((_) {});
-          if (pageImageFile != null) {
-            await _deleteIfExists(pageImageFile.path);
-          }
-        }
-      }
-
-      if (shared && plainTextParts.isEmpty) {
-        final fallback = selectable;
-        if (fallback.hasText) return fallback;
-        if (failures.isNotEmpty || fallback.failed) {
-          throw const FileLibraryException(sharedOcrFailure);
-        }
-      }
-      final pageCount = document.pagesCount;
-      final body = pageSections.isEmpty
-          ? 'No text was recognized in this PDF.'
-          : pageSections.join('\n\n');
-      final failureBlock = failures.isEmpty
-          ? ''
-          : '\n\n> OCR warnings: ${failures.join(' | ')}';
-      return _ExtractedPdf(
-        hasText: plainTextParts.isNotEmpty,
-        plainText: plainTextParts.isEmpty ? body : plainTextParts.join('\n\n'),
-        markdown:
-            '''
----
-title: ${_yamlValue(title)}
-source_file: ${_yamlValue(file.path)}
-captured_at: $capturedAt
-page_count: $pageCount
-pdf_capture_mode: ${selectable.hasText ? 'mixed' : 'page_image_ocr'}
-ocr_status: ${plainTextParts.isEmpty ? 'empty' : 'recognized'}
-scripts: [chinese, latin]
-tags: []
----
-
-# $title
-
-$body$failureBlock
-''',
-      );
-    } on FileLibraryException {
-      rethrow;
-    } catch (error) {
-      final fallback = selectable;
-      if (shared && !fallback.hasText) {
-        throw const FileLibraryException(sharedOcrFailure);
-      }
-      return _ExtractedPdf(
-        failed: fallback.failed,
-        hasText: fallback.hasText,
-        plainText: fallback.plainText,
-        markdown: fallback.markdown.replaceFirst(
-          'tags: []',
-          'pdf_image_ocr_error: ${_yamlValue('$error')}\ntags: []',
-        ),
-      );
-    } finally {
-      await document?.close().catchError((_) {});
-    }
-  }
-
-  /// A position is retained for every page, including scans. Page indices in
-  /// Syncfusion start at zero; pdfx and the user-facing headings start at one.
-  static Future<List<String>> readPdfPages(File file) async {
-    syncfusion_pdf.PdfDocument? document;
-    try {
-      document = syncfusion_pdf.PdfDocument(
-        inputBytes: await file.readAsBytes(),
-      );
-      final extractor = syncfusion_pdf.PdfTextExtractor(document);
-      return List.generate(document.pages.count, (index) {
-        try {
-          final text = extractor
-              .extractText(
-                startPageIndex: index,
-                endPageIndex: index,
-                layoutText: true,
-              )
-              .replaceAll('\u0000', '')
-              .trim();
-          return RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(text)
-              ? text
-              : '';
-        } catch (_) {
-          return '';
-        }
-      });
-    } catch (_) {
-      return const [];
-    } finally {
-      document?.dispose();
-    }
-  }
-
-  _ExtractedPdf _selectableMarkdown(
-    File file,
-    String title,
-    List<String> pages,
-  ) {
-    final text = pages.where((s) => s.isNotEmpty).join('\n\n');
-    final body = pages.isEmpty
-        ? 'Could not extract text from this PDF.'
-        : [
-            for (final (index, value) in pages.indexed)
-              '## Page ${index + 1}\n\n${value.isEmpty ? 'No selectable text was found on this page.' : value}',
-          ].join('\n\n');
-    return _ExtractedPdf(
-      failed: pages.isEmpty,
-      hasText: text.isNotEmpty,
-      plainText: text.isEmpty ? body : text,
-      markdown:
-          '''---
-title: ${_yamlValue(title)}
-source_file: ${_yamlValue(file.path)}
-captured_at: ${DateTime.now().toIso8601String()}
-page_count: ${pages.isEmpty ? 'unknown' : pages.length}
-pdf_capture_mode: ${pages.isEmpty ? 'failed' : 'selectable_text'}
-tags: []
----
-
-# $title
-
-$body
-''',
     );
   }
 
@@ -947,7 +559,8 @@ $body
     FileItem item, {
     bool shared = false,
     OcrReview? review,
-    ImageOcrLanguageMode languageMode = ImageOcrLanguageMode.chineseEnglish,
+    documents.ImageOcrLanguageMode languageMode =
+        documents.ImageOcrLanguageMode.chineseEnglish,
   }) {
     return AppMaintenance.guardWrite(
       () => _refreshImageOcrMarkdownUnsafe(
@@ -963,7 +576,8 @@ $body
     FileItem item, {
     bool shared = false,
     OcrReview? review,
-    ImageOcrLanguageMode languageMode = ImageOcrLanguageMode.chineseEnglish,
+    documents.ImageOcrLanguageMode languageMode =
+        documents.ImageOcrLanguageMode.chineseEnglish,
   }) async {
     if (!supportsImageOcr) {
       throw const FileLibraryException(
@@ -977,7 +591,7 @@ $body
     if (!await file.exists()) {
       throw const FileLibraryException('The stored image file is missing.');
     }
-    final extracted = await _extractImageOcrMarkdown(
+    final extracted = await documents.extractImage(
       file,
       item.title,
       review: review,
@@ -985,7 +599,7 @@ $body
       preserveTitle: item.aiTitleGeneratedAt != null,
       languageMode: languageMode,
     );
-    final markdownFile = await _writeUniqueMarkdown(
+    final markdownFile = await KnowledgeFiles.markdown(
       itemId: item.id,
       preferredPath: item.markdownPath,
       directoryName: 'text',
@@ -996,249 +610,7 @@ $body
       newFile: markdownFile,
       plainTextPreview: _preview(extracted.plainText),
       sizeBytes: null,
-      updatedAt: DateTime.now().toIso8601String(),
       conditionalTitle: extracted.suggestedTitle,
-    );
-  }
-
-  Future<_ExtractedOcr> _extractImageOcrMarkdown(
-    File file,
-    String title, {
-    required ImageOcrLanguageMode languageMode,
-    bool screenshot = true,
-    bool preserveTitle = false,
-    bool shared = false,
-    OcrReview? review,
-  }) async {
-    final worker = shared || Platform.isAndroid
-        ? const MethodChannel('recordmytime/share_ocr')
-        : null;
-    final timer = Stopwatch()..start();
-    final engine = screenshot ? await loadOcrEngine() : OcrEngine.fast;
-    final capturedAt = DateTime.now().toIso8601String();
-    final directory = await _ensureDirectory('ocr_tiles');
-    final (decoded, tiles) = await _prepareOcrTiles(file, directory);
-    final imageWidth = decoded?.width;
-    final imageHeight = decoded?.height;
-    final usingTiles = tiles.length > 1 || tiles.first.file.path != file.path;
-    final scripts = switch (languageMode) {
-      ImageOcrLanguageMode.chineseEnglish => <TextRecognitionScript>[
-        TextRecognitionScript.chinese,
-        TextRecognitionScript.latin,
-      ],
-      ImageOcrLanguageMode.japaneseEnglish => <TextRecognitionScript>[
-        TextRecognitionScript.japanese,
-        TextRecognitionScript.latin,
-      ],
-      ImageOcrLanguageMode.englishOnly => <TextRecognitionScript>[
-        TextRecognitionScript.latin,
-      ],
-    };
-    final scriptNames = scripts.map((script) => script.name).toList();
-    final lines = <OcrLine>[];
-    final latinFixes = <int, String>{};
-    final failures = <String>[];
-    // Keep a last-resort copy of engine output when layout data is missing
-    // or the screenshot filter removes every line. Use only one script per tile.
-    final rawByTile = <int, String>{};
-    var recognizedTiles = 0;
-    var blockSerial = 0;
-    try {
-      for (var scriptIndex = 0; scriptIndex < scripts.length; scriptIndex++) {
-        final script = scripts[scriptIndex];
-        final isPrimaryScript = scriptIndex == 0;
-        final recognizer = TextRecognizer(script: script);
-        try {
-          for (final tile in tiles) {
-            late final RecognizedText recognized;
-            try {
-              final input = InputImage.fromFilePath(tile.file.path);
-              if (worker == null) {
-                recognized = await recognizer.processImage(input);
-              } else {
-                final result = await worker
-                    .invokeMapMethod<dynamic, dynamic>(
-                      'vision#startTextRecognizer',
-                      {
-                        'id': recognizer.id,
-                        'imageData': input.toJson(),
-                        'script': script.index,
-                      },
-                    )
-                    .timeout(const Duration(seconds: 45));
-                final raw = result?['text'];
-                if (raw is String && _hasOcrText(raw)) {
-                  rawByTile.putIfAbsent(tile.top, () => raw.trim());
-                }
-                recognized = RecognizedText.fromJson(result!);
-              }
-            } catch (error) {
-              failures.add('${script.name} at y=${tile.top}: $error');
-              continue;
-            }
-            recognizedTiles++;
-            if (shared && _hasOcrText(recognized.text)) {
-              rawByTile.putIfAbsent(tile.top, () => recognized.text.trim());
-            }
-            for (final block in recognized.blocks) {
-              final currentBlock = blockSerial++;
-              for (final line in block.lines) {
-                final cleaned = _cleanOcrLine(
-                  spaceOcrElements(
-                    line.text,
-                    line.elements.map(
-                      (element) => (
-                        text: element.text,
-                        left: element.boundingBox.left,
-                        right: element.boundingBox.right,
-                      ),
-                    ),
-                    line.boundingBox.height,
-                  ),
-                );
-                if (cleaned.isEmpty || _isLikelyOcrNoiseLine(cleaned)) {
-                  continue;
-                }
-                final left = line.boundingBox.left / tile.scale;
-                final top = tile.top + line.boundingBox.top / tile.scale;
-                final right = line.boundingBox.right / tile.scale;
-                final bottom = tile.top + line.boundingBox.bottom / tile.scale;
-                if (!isPrimaryScript) {
-                  final overlap = _overlappingOcrLine(
-                    lines,
-                    left: left,
-                    top: top,
-                    right: right,
-                    bottom: bottom,
-                  );
-                  if (overlap != null) {
-                    if (engine != OcrEngine.fast) {
-                      final primary = lines[overlap];
-                      final corrected = fuseLatin(
-                        primary.text,
-                        cleaned,
-                        ((left + right) / 2 - primary.left) /
-                            math.max(1.0, primary.right - primary.left),
-                      );
-                      if (corrected != primary.text) {
-                        latinFixes[overlap] = corrected;
-                      }
-                    }
-                    continue;
-                  }
-                  if (!_isUsefulSupplementalOcrLine(cleaned)) continue;
-                }
-                lines.add(
-                  OcrLine(
-                    text: cleaned,
-                    left: left,
-                    top: top,
-                    right: right,
-                    bottom: bottom,
-                    blockIndex: currentBlock,
-                  ),
-                );
-              }
-            }
-          }
-        } catch (error) {
-          failures.add('${script.name}: $error');
-        } finally {
-          final close = worker == null
-              ? recognizer.close()
-              : worker.invokeMethod<void>('vision#closeTextRecognizer', {
-                  'id': recognizer.id,
-                });
-          await close.timeout(const Duration(seconds: 5)).catchError((_) {});
-        }
-      }
-    } finally {
-      if (usingTiles) {
-        for (final tile in tiles) {
-          await _deleteIfExists(tile.file.path);
-        }
-      }
-    }
-    List<String> paragraphs(List<OcrLine> source) => _reconstructOcrParagraphs(
-      source,
-      imageWidth: imageWidth,
-      screenshot: screenshot,
-    );
-    final original = review == null ? null : paragraphs(lines);
-    for (final entry in latinFixes.entries) {
-      final line = lines[entry.key];
-      lines[entry.key] = OcrLine(
-        text: entry.value,
-        left: line.left,
-        top: line.top,
-        right: line.right,
-        bottom: line.bottom,
-        blockIndex: line.blockIndex,
-      );
-    }
-    var engines = await refineOcr(file, lines, engine);
-    var parts = await _layoutOcrInWorker(lines, imageWidth, screenshot);
-    if (parts.isEmpty && rawByTile.isNotEmpty) {
-      final orderedTiles = rawByTile.keys.toList()..sort();
-      parts = {for (final top in orderedTiles) rawByTile[top]!}.toList();
-    }
-    if (shared &&
-        parts.isEmpty &&
-        (recognizedTiles == 0 || failures.isNotEmpty)) {
-      throw const FileLibraryException(sharedOcrFailure);
-    }
-    timer.stop();
-    if (review != null && original != null) {
-      if (parts.isEmpty) {
-        throw const FileLibraryException(
-          'No text was recognized in this image.',
-        );
-      }
-      final useEnhanced = await review(
-        original.join('\n\n'),
-        parts.join('\n\n'),
-        engines,
-        timer.elapsedMilliseconds,
-      );
-      if (useEnhanced == null) throw const OcrCancelled();
-      if (!useEnhanced) {
-        parts = original;
-        engines = 'ML Kit';
-      }
-    }
-    final heading = preserveTitle || parts.isEmpty
-        ? title
-        : _titleFromOcr(ocrHeadline(parts, ''), title);
-    final body = parts.isEmpty
-        ? 'No text was recognized in this image.'
-        : parts.join('\n\n');
-    final status = parts.isEmpty ? 'empty' : 'recognized';
-    final failureBlock = failures.isEmpty
-        ? ''
-        : '\n\n> OCR warnings: ${failures.join(' | ')}';
-    return _ExtractedOcr(
-      hasText: parts.isNotEmpty,
-      suggestedTitle: heading,
-      plainText: body,
-      markdown:
-          '''
----
-title: ${_yamlValue(heading)}
-source_file: ${_yamlValue(file.path)}
-captured_at: $capturedAt
-image_size: ${imageWidth == null || imageHeight == null ? 'unknown' : '${imageWidth}x$imageHeight'}
-ocr_tiles: ${tiles.length}
-ocr_engine: $engines
-ocr_ms: ${timer.elapsedMilliseconds}
-ocr_status: $status
-scripts: [${scriptNames.join(', ')}]
-tags: []
----
-
-# $heading
-
-${parts.isEmpty ? body : ocrMarkdownBody(parts, heading)}$failureBlock
-''',
     );
   }
 
@@ -1312,38 +684,21 @@ ${parts.isEmpty ? body : ocrMarkdownBody(parts, heading)}$failureBlock
     });
   }
 
-  Future<void> archiveItems(Iterable<String> ids) {
-    return AppMaintenance.guardWrite(() async {
-      if (ids.isEmpty) {
-        return;
-      }
-      final db = await LocalDatabase.instance.database;
-      final placeholders = List.filled(ids.length, '?').join(',');
-      await db.update(
-        'file_items',
-        {
-          'archived_at': DateTime.now().toIso8601String(),
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: 'id IN ($placeholders)',
-        whereArgs: ids.toList(),
-      );
-      CloudSyncService.instance.scheduleSync();
-    });
-  }
+  Future<void> archiveItems(Iterable<String> ids) => _archive(ids, true);
+  Future<void> restoreItems(Iterable<String> ids) => _archive(ids, false);
 
-  Future<void> restoreItems(Iterable<String> ids) {
+  Future<void> _archive(Iterable<String> ids, bool archived) {
     return AppMaintenance.guardWrite(() async {
-      if (ids.isEmpty) {
-        return;
-      }
+      final keys = ids.toSet();
+      if (keys.isEmpty) return;
       final db = await LocalDatabase.instance.database;
-      final placeholders = List.filled(ids.length, '?').join(',');
+      final stamp = DateTime.now().toIso8601String();
+      final placeholders = List.filled(keys.length, '?').join(',');
       await db.update(
         'file_items',
-        {'archived_at': null, 'updated_at': DateTime.now().toIso8601String()},
+        {'archived_at': archived ? stamp : null, 'updated_at': stamp},
         where: 'id IN ($placeholders)',
-        whereArgs: ids.toList(),
+        whereArgs: keys.toList(),
       );
       CloudSyncService.instance.scheduleSync();
     });
@@ -1552,111 +907,25 @@ ${parts.isEmpty ? body : ocrMarkdownBody(parts, heading)}$failureBlock
     });
   }
 
-  Future<_CapturedWebpage> _captureMarkdown({
-    required String html,
-    required String url,
-    String? titleOverride,
-    String? statusOverride,
-  }) async {
-    reader_mode.Article? article;
-    try {
-      article = reader_mode.parse(html, baseUri: url);
-    } catch (_) {
-      article = null;
-    }
-
-    final document = html_parser.parse(html);
-    final fallbackTitle = document.querySelector('title')?.text.trim();
-    final title = (titleOverride?.trim().isNotEmpty ?? false)
-        ? titleOverride!.trim()
-        : (article?.title.trim().isNotEmpty ?? false)
-        ? article!.title.trim()
-        : (fallbackTitle?.isNotEmpty ?? false)
-        ? fallbackTitle!
-        : Uri.parse(url).host;
-    final contentHtml = (article?.content.trim().isNotEmpty ?? false)
-        ? article!.content
-        : html;
-    final markdownBody = html2md.convert(
-      contentHtml,
-      styleOptions: {
-        'headingStyle': 'atx',
-        'bulletListMarker': '-',
-        'codeBlockStyle': 'fenced',
-        'linkStyle': 'inlined',
-      },
-      ignore: const ['script', 'style', 'nav', 'footer'],
-    );
-    final plainText = (article?.textContent.trim().isNotEmpty ?? false)
-        ? article!.textContent
-        : html_parser.parse(contentHtml).body?.text.trim() ??
-              document.body?.text.trim() ??
-              '';
-    final excerpt = article?.excerpt?.trim() ?? '';
-    final capturedAt = DateTime.now().toIso8601String();
-    final status =
-        statusOverride ?? (article == null ? 'fallback' : 'readability');
-    final markdown =
-        '''
----
-title: ${_yamlValue(title)}
-source: $url
-captured_at: $capturedAt
-capture_status: $status
-tags: []
----
-
-# $title
-
-${excerpt.isEmpty ? '' : '> $excerpt\n\n'}
-$markdownBody
-''';
-    return _CapturedWebpage(
-      title: title,
-      markdown: markdown,
-      plainText: plainText,
-    );
-  }
-
   Future<FileItem> _saveCapturedWebpage({
     required String url,
-    required _CapturedWebpage captured,
-  }) async {
-    final id = _newId();
-    final directory = await _ensureDirectory('web_markdown');
-    final file = File(p.join(directory.path, '$id.md'));
-    try {
-      await file.writeAsString(captured.markdown, flush: true);
-      final now = DateTime.now();
-      final item = FileItem(
-        id: id,
-        title: captured.title,
-        kind: FileItemKind.web,
-        mimeType: 'text/markdown',
-        originalUrl: url,
-        localPath: '',
-        markdownPath: file.path,
-        plainTextPreview: _preview(captured.plainText),
-        sizeBytes: await file.length(),
-        createdAt: now,
-        updatedAt: now,
-        tags: const [],
-      );
-      await _upsertItem(item);
-      return item;
-    } catch (_) {
-      try {
-        if (await file.exists()) await file.delete();
-      } catch (_) {}
-      rethrow;
-    }
-  }
+    required web.CapturedWebpage captured,
+  }) => _createItem(
+    id: _newId(),
+    title: captured.title,
+    created: DateTime.now(),
+    kind: FileItemKind.web,
+    mimeType: 'text/markdown',
+    url: url,
+    markdown: captured.markdown,
+    text: captured.plainText,
+  );
 
   Future<FileItem> _replaceWebpageMarkdown({
     required FileItem item,
-    required _CapturedWebpage captured,
+    required web.CapturedWebpage captured,
   }) async {
-    final file = await _writeUniqueMarkdown(
+    final file = await KnowledgeFiles.markdown(
       itemId: item.id,
       preferredPath: item.markdownPath,
       directoryName: 'web_markdown',
@@ -1667,41 +936,6 @@ $markdownBody
       newFile: file,
       plainTextPreview: _preview(captured.plainText),
       sizeBytes: await file.length(),
-      updatedAt: DateTime.now().toIso8601String(),
-    );
-  }
-
-  _CapturedWebpage _fallbackWebpageCapture({
-    required String url,
-    required String reason,
-    String? titleOverride,
-  }) {
-    final host = Uri.tryParse(url)?.host ?? url;
-    final title = (titleOverride?.trim().isNotEmpty ?? false)
-        ? titleOverride!.trim()
-        : host;
-    final capturedAt = DateTime.now().toIso8601String();
-    final body =
-        'This webpage could not be downloaded as Markdown.\n\n'
-        'Reason: $reason\n\n'
-        'You can still keep the source URL here, or copy the article text from the original app and add it as text.';
-    return _CapturedWebpage(
-      title: title,
-      plainText: body,
-      markdown:
-          '''
----
-title: ${_yamlValue(title)}
-source: $url
-captured_at: $capturedAt
-capture_status: failed
-tags: []
----
-
-# $title
-
-$body
-''',
     );
   }
 
@@ -1776,56 +1010,11 @@ $body
     );
   }
 
-  Future<File> _writeUniqueMarkdown({
-    required String itemId,
-    required String preferredPath,
-    required String directoryName,
-    required String content,
-  }) async {
-    final basePath = await ManagedFilePaths.basePath();
-    final root = p.normalize(
-      p.join(basePath, ManagedFilePaths.knowledgeDirName),
-    );
-    String? directoryPath;
-    if (preferredPath.trim().isNotEmpty) {
-      final absolute = ManagedFilePaths.resolve(preferredPath.trim(), basePath);
-      final candidate = p.dirname(absolute);
-      if (p.isWithin(root, p.normalize(absolute)) &&
-          await ManagedFilePaths.isControlledKnowledgeDirectory(
-            candidate,
-            basePath,
-          )) {
-        directoryPath = candidate;
-      }
-    }
-    directoryPath ??= (await _ensureDirectory(directoryName)).path;
-    final directory = Directory(directoryPath);
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-    if (!await ManagedFilePaths.isControlledKnowledgeDirectory(
-      directory.path,
-      basePath,
-    )) {
-      throw const FileLibraryException('The markdown directory is not safe.');
-    }
-    late File file;
-    while (true) {
-      final unique =
-          '${DateTime.now().microsecondsSinceEpoch}-${_markdownFileSequence++}';
-      file = File(p.join(directory.path, '$itemId-$unique.md'));
-      if (!await file.exists()) break;
-    }
-    await file.writeAsString(content, flush: true);
-    return file;
-  }
-
   Future<FileItem> _publishMarkdownForItem({
     required FileItem item,
     required File newFile,
     required String plainTextPreview,
     required int? sizeBytes,
-    required String updatedAt,
     String? conditionalTitle,
   }) async {
     String? basePath;
@@ -1841,7 +1030,7 @@ $body
       await db.transaction((txn) async {
         final rows = await txn.query(
           'file_items',
-          columns: ['local_path', 'markdown_path', 'title'],
+          columns: ['local_path', 'markdown_path', 'title', 'updated_at'],
           where: 'id = ?',
           whereArgs: [item.id],
           limit: 1,
@@ -1852,6 +1041,14 @@ $body
         final currentLocal = '${rows.first['local_path'] ?? ''}'.trim();
         final currentMarkdown = '${rows.first['markdown_path'] ?? ''}'.trim();
         final currentTitle = '${rows.first['title'] ?? ''}';
+        // Publish in commit order even when OCR/HTTP requests finish out of order.
+        final previous = DateTime.tryParse('${rows.first['updated_at']}');
+        final now = DateTime.now();
+        final updatedAt =
+            (previous != null && !now.isAfter(previous)
+                    ? previous.add(const Duration(microseconds: 1))
+                    : now)
+                .toIso8601String();
         final values = <String, Object?>{
           'markdown_path': storedNew,
           'plain_text_preview': plainTextPreview,
@@ -1885,7 +1082,11 @@ $body
             currentMarkdown,
         };
         if (toCleanup.isNotEmpty) {
-          await ManagedFileCleanup.enqueue(txn, toCleanup, timestamp: updatedAt);
+          await ManagedFileCleanup.enqueue(
+            txn,
+            toCleanup,
+            timestamp: updatedAt,
+          );
         }
         transactionBodyCompleted = true;
       });
@@ -1897,7 +1098,7 @@ $body
       // outcome; preserve the file. Only failures before completion can be
       // cleaned, and only after confirming ownership and no references.
       if (!committed && !transactionBodyCompleted) {
-        await _cleanupUnpublishedMarkdown(
+        await _cleanupUnpublishedFile(
           newFile,
           basePath: basePath,
           storedNew: storedNew,
@@ -1920,7 +1121,7 @@ $body
     return await findById(item.id) ?? item;
   }
 
-  Future<void> _cleanupUnpublishedMarkdown(
+  Future<void> _cleanupUnpublishedFile(
     File newFile, {
     String? basePath,
     String? storedNew,
@@ -1930,10 +1131,7 @@ $body
       final targetStored =
           storedNew ?? ManagedFilePaths.encode(newFile.path, resolvedBase);
       if (!ManagedFilePaths.isSafeKnowledgeRelative(targetStored) ||
-          !ManagedFilePaths.referencesManagedPath(
-            newFile.path,
-            targetStored,
-          ) ||
+          !ManagedFilePaths.referencesManagedPath(newFile.path, targetStored) ||
           !await ManagedFilePaths.isControlledKnowledgeFile(
             newFile.path,
             resolvedBase,
@@ -2024,28 +1222,6 @@ $body
     return false;
   }
 
-  Future<Directory> _ensureDirectory(String child) async {
-    final basePath = await ManagedFilePaths.basePath();
-    final root = Directory(
-      p.join(basePath, ManagedFilePaths.knowledgeDirName),
-    );
-    if (await root.exists() &&
-        !await ManagedFilePaths.isControlledKnowledgeRoot(basePath)) {
-      throw const FileLibraryException('The file library directory is not safe.');
-    }
-    final directory = Directory(p.join(root.path, child));
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-    if (!await ManagedFilePaths.isControlledKnowledgeDirectory(
-      directory.path,
-      basePath,
-    )) {
-      throw const FileLibraryException('The file library directory is not safe.');
-    }
-    return directory;
-  }
-
   FileItemKind _kindForMime(String mimeType, String path) {
     final lower = mimeType.toLowerCase();
     final ext = p.extension(path).toLowerCase();
@@ -2072,50 +1248,6 @@ $body
     return FileItemKind.file;
   }
 
-  String _normalizeUrl(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) {
-      throw const FileLibraryException('Enter a webpage URL first.');
-    }
-    final candidate =
-        trimmed.startsWith(RegExp('https?://', caseSensitive: false))
-        ? trimmed
-        : 'https://$trimmed';
-    final uri = Uri.parse(candidate);
-    if (!uri.hasScheme || uri.host.isEmpty) {
-      throw const FileLibraryException('Enter a valid webpage URL.');
-    }
-    return uri.toString();
-  }
-
-  _SharedWebpageText? _parseSharedWebpageText(String value) {
-    final match = RegExp(
-      r'(?:https?://|www\.)[^\s<>"，。！？、]+',
-      caseSensitive: false,
-    ).firstMatch(value);
-    if (match == null) {
-      return null;
-    }
-    var url = match.group(0)!.trim();
-    while (url.isNotEmpty &&
-        RegExp(r'[，。！？；、,.!?;\]}>》」』]').hasMatch(url[url.length - 1])) {
-      url = url.substring(0, url.length - 1);
-    }
-    if (url.endsWith(')') &&
-        ')'.allMatches(url).length > '('.allMatches(url).length) {
-      url = url.substring(0, url.length - 1);
-    }
-    if (url.isEmpty) {
-      return null;
-    }
-    final title = [
-      value.substring(0, match.start),
-      value.substring(match.end).replaceFirst(RegExp(r'^[，。！？；、》」』\s]+'), ''),
-    ].join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (url.toLowerCase().startsWith('www.')) url = 'https://$url';
-    return _SharedWebpageText(url: url, title: title);
-  }
-
   String _newId() => DateTime.now().microsecondsSinceEpoch.toString();
 
   String _preview(String value) {
@@ -2124,476 +1256,6 @@ $body
       return compact;
     }
     return '${compact.substring(0, 180)}...';
-  }
-
-  static Future<(({int width, int height})?, List<_OcrTile>)> _prepareOcrTiles(
-    File file,
-    Directory directory,
-  ) => Isolate.run(() async {
-    final image = await _decodeImageInfo(file);
-    final result = image == null
-        ? [_OcrTile(file: file, top: 0, height: 0, scale: 1.0)]
-        : await _buildOcrTileFiles(file, image, directory);
-    return (
-      image == null ? null : (width: image.width, height: image.height),
-      result,
-    );
-  });
-
-  static Future<List<String>> _layoutOcrInWorker(
-    List<OcrLine> lines,
-    int? width,
-    bool screenshot,
-  ) => Isolate.run(
-    () => _reconstructOcrParagraphs(
-      lines,
-      imageWidth: width,
-      screenshot: screenshot,
-    ),
-  );
-
-  static Future<img.Image?> _decodeImageInfo(File file) async {
-    try {
-      return img.decodeImage(await file.readAsBytes());
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static Future<List<_OcrTile>> _buildOcrTileFiles(
-    File file,
-    img.Image image,
-    Directory directory,
-  ) async {
-    const longImageHeightThreshold = 4096;
-    const longImageRatioThreshold = 4.0;
-    const tileHeight = 2560;
-    const tileOverlap = 240;
-    final scale = ocrImageScale(image.width, image.height);
-    final sourceTileHeight = (tileHeight / scale).floor();
-    final sourceTileOverlap = (tileOverlap / scale).ceil();
-    final isLongImage =
-        image.height > longImageHeightThreshold ||
-        image.height / image.width > longImageRatioThreshold;
-    if (!isLongImage && scale == 1.0) {
-      return [_OcrTile(file: file, top: 0, height: image.height, scale: 1.0)];
-    }
-
-    final tiles = <_OcrTile>[];
-    var top = 0;
-    final runId = DateTime.now().microsecondsSinceEpoch;
-    var index = 0;
-    while (top < image.height) {
-      final height = (image.height - top).clamp(1, sourceTileHeight).toInt();
-      var tile = img.copyCrop(
-        image,
-        x: 0,
-        y: top,
-        width: image.width,
-        height: height,
-      );
-      if (scale > 1) {
-        tile = img.copyResize(
-          tile,
-          width: (tile.width * scale).round(),
-          height: (height * scale).round(),
-          interpolation: img.Interpolation.linear,
-        );
-      }
-      final tileFile = File(
-        p.join(
-          directory.path,
-          '${p.basenameWithoutExtension(file.path)}_${runId}_${index++}.png',
-        ),
-      );
-      await tileFile.writeAsBytes(img.encodePng(tile));
-      tiles.add(
-        _OcrTile(file: tileFile, top: top, height: height, scale: scale),
-      );
-      if (top + sourceTileHeight >= image.height) {
-        break;
-      }
-      top += sourceTileHeight - sourceTileOverlap;
-    }
-    return tiles;
-  }
-
-  static bool _hasOcrText(String value) =>
-      RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(value);
-
-  String _cleanOcrLine(String value) =>
-      value.replaceAll(RegExp(r'\s+'), ' ').trim();
-
-  static List<String> _reconstructOcrParagraphs(
-    List<OcrLine> rawLines, {
-    required int? imageWidth,
-    required bool screenshot,
-  }) {
-    final lines = rawLines.toList()
-      ..sort((a, b) {
-        final topCompare = a.top.compareTo(b.top);
-        if (topCompare != 0) {
-          return topCompare;
-        }
-        return a.left.compareTo(b.left);
-      });
-    final deduped = <OcrLine>[];
-    for (final line in lines) {
-      if (deduped.any(
-        (existing) =>
-            sameOcrRegion(
-              existing.left,
-              existing.top,
-              existing.right,
-              existing.bottom,
-              line.left,
-              line.top,
-              line.right,
-              line.bottom,
-            ) &&
-            (_ocrDedupeKey(existing.text) == _ocrDedupeKey(line.text) ||
-                _isSimilarOcrText(existing.text, line.text)),
-      )) {
-        continue;
-      }
-      deduped.add(line);
-    }
-    if (deduped.isEmpty) {
-      return const [];
-    }
-
-    final rows = orderedOcrRows(deduped, screenshot: screenshot);
-    final heights =
-        rows.map((line) => math.max(1.0, line.bottom - line.top)).toList()
-          ..sort();
-    final medianHeight = heights[heights.length ~/ 2];
-    final paragraphs = <String>[];
-    var current = rows.first.text;
-    var previous = rows.first;
-    for (final line in rows.skip(1)) {
-      final header =
-          screenshot &&
-          (ocrSourceRow(previous.text) || ocrSourceRow(line.text));
-      final lead =
-          screenshot &&
-          !ocrSourceRow(previous.text) &&
-          (paragraphs.isEmpty ||
-              (paragraphs.length == 1 && ocrSourceRow(paragraphs.first))) &&
-          current == previous.text &&
-          previous.text.runes.length >= 5 &&
-          previous.text.runes.length <= 42 &&
-          !_startsStructuredLine(previous.text) &&
-          (previous.height > line.height * 1.1 ||
-              (imageWidth != null &&
-                  previous.right - previous.left < imageWidth * .81 &&
-                  line.right - line.left > imageWidth * .82));
-      if (header ||
-          lead ||
-          _shouldStartOcrParagraph(
-            previous,
-            line,
-            medianHeight: medianHeight,
-            imageWidth: imageWidth,
-          )) {
-        paragraphs.add(current.trim());
-        current = line.text;
-      } else {
-        current = _joinOcrLines(current, line.text);
-      }
-      previous = line;
-    }
-    paragraphs.add(current.trim());
-    return paragraphs
-        .where((part) => part.isNotEmpty)
-        .map(formatOcrParagraph)
-        .toList();
-  }
-
-  static bool _shouldStartOcrParagraph(
-    OcrLine previous,
-    OcrLine current, {
-    required double medianHeight,
-    required int? imageWidth,
-  }) {
-    final verticalGap = current.top - previous.bottom;
-    final previousEnds = _endsSentence(previous.text);
-    if (verticalGap < -medianHeight * .5 ||
-        verticalGap > medianHeight * 2.0 + 12) {
-      return true;
-    }
-    if (_startsStructuredLine(current.text)) {
-      return true;
-    }
-    final width = imageWidth?.toDouble() ?? 0;
-    final indentDelta = current.left - previous.left;
-    if (width > 0 &&
-        indentDelta > math.max(36, width * 0.045) &&
-        (previousEnds || verticalGap > medianHeight * 1.5)) {
-      return true;
-    }
-    if (previous.blockIndex != current.blockIndex &&
-        previousEnds &&
-        verticalGap > medianHeight * 0.85) {
-      return true;
-    }
-    if (_looksLikeStandaloneHeading(previous.text) &&
-        verticalGap > medianHeight * 1.2 &&
-        current.left <=
-            previous.left + math.max(28, (imageWidth ?? 0) * 0.035)) {
-      return true;
-    }
-    return false;
-  }
-
-  static bool _startsStructuredLine(String value) {
-    final trimmed = value.trim();
-    return RegExp(
-      r'^([\-•●▪▫*]|\d+[.．、)](?!\d)|[一二三四五六七八九十]+[、.])',
-    ).hasMatch(trimmed);
-  }
-
-  static bool _endsSentence(String value) =>
-      RegExp(r'''[。！？!?；;：:]["'”’」』）)]?$''').hasMatch(value.trim());
-
-  static bool _looksLikeStandaloneHeading(String value) {
-    final compact = value.trim();
-    return compact.length <= 18 &&
-        !RegExp(r'[，,。.!！？?；;：:]$').hasMatch(compact) &&
-        RegExp(r'[\u4e00-\u9fffA-Za-z]').hasMatch(compact);
-  }
-
-  static String _joinOcrLines(String previous, String current) {
-    final left = previous.trimRight();
-    final right = current.trimLeft();
-    if (left.isEmpty) {
-      return right;
-    }
-    if (right.isEmpty) {
-      return left;
-    }
-    if (left.endsWith('-') && _isLatinTextBoundary(left, right)) {
-      return '${left.substring(0, left.length - 1)}$right';
-    }
-    if (_isCjkTextBoundary(left, right)) {
-      return '$left$right';
-    }
-    if (RegExp(r'[\s\(（「『《]$').hasMatch(left) ||
-        RegExp(r'^[，。！？；：,.!?;:)\]）】》」』]').hasMatch(right)) {
-      return '$left$right';
-    }
-    return '$left $right';
-  }
-
-  static bool _isCjkTextBoundary(String left, String right) {
-    final leftChar = _lastRune(left);
-    final rightChar = _firstRune(right);
-    return RegExp(r'[\u4e00-\u9fff\u3040-\u30ff]').hasMatch(leftChar) ||
-        RegExp(r'[\u4e00-\u9fff\u3040-\u30ff]').hasMatch(rightChar);
-  }
-
-  static bool _isLatinTextBoundary(String left, String right) {
-    final leftChar = _lastRune(left);
-    final rightChar = _firstRune(right);
-    return RegExp(r'[A-Za-z]').hasMatch(leftChar) &&
-        RegExp(r'[A-Za-z]').hasMatch(rightChar);
-  }
-
-  static String _firstRune(String value) =>
-      String.fromCharCode(value.runes.first);
-
-  static String _lastRune(String value) =>
-      String.fromCharCode(value.runes.last);
-
-  bool _isUsefulSupplementalOcrLine(String line) {
-    final compact = line.replaceAll(RegExp(r'\s+'), '');
-    if (RegExp(r'https?://|www\.|@[A-Za-z0-9._-]+').hasMatch(line)) {
-      return true;
-    }
-    final cjkCount = RegExp(
-      r'[\u4e00-\u9fff\u3040-\u30ff]',
-    ).allMatches(compact).length;
-    if (cjkCount > 0) {
-      return false;
-    }
-    final latinCount = RegExp(r'[A-Za-z]').allMatches(compact).length;
-    final digitCount = RegExp(r'\d').allMatches(compact).length;
-    final validCount = latinCount + digitCount;
-    // Recover standalone model identifiers and measurements missed by
-    // the primary recognizer, still subject to spatial overlap checks.
-    if (RegExp(
-      r'^(?:[A-Za-z]{1,6}[-_]?\d{3,}[A-Za-z]{0,3}|\d+(?:[.]\d+)?(?:[kMG]?Hz|[mk]?W|m?V|m?A))$',
-      caseSensitive: false,
-    ).hasMatch(compact)) {
-      return true;
-    }
-    if (validCount < 4) {
-      return false;
-    }
-    final punctuationCount = RegExp(
-      r'''[^A-Za-z0-9\s]''',
-    ).allMatches(compact).length;
-    final length = math.max(1, compact.runes.length);
-    return latinCount / validCount >= 0.55 && punctuationCount / length < 0.28;
-  }
-
-  int? _overlappingOcrLine(
-    List<OcrLine> lines, {
-    required double left,
-    required double top,
-    required double right,
-    required double bottom,
-  }) {
-    final width = math.max(1.0, right - left);
-    final height = math.max(1.0, bottom - top);
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      final overlapLeft = math.max(left, line.left);
-      final overlapRight = math.min(right, line.right);
-      final overlapTop = math.max(top, line.top);
-      final overlapBottom = math.min(bottom, line.bottom);
-      final overlapWidth = overlapRight - overlapLeft;
-      final overlapHeight = overlapBottom - overlapTop;
-      if (overlapWidth <= 0 || overlapHeight <= 0) {
-        continue;
-      }
-      final lineWidth = math.max(1.0, line.right - line.left);
-      final lineHeight = math.max(1.0, line.bottom - line.top);
-      final horizontalRatio = overlapWidth / math.min(width, lineWidth);
-      final verticalRatio = overlapHeight / math.min(height, lineHeight);
-      if (horizontalRatio > 0.45 && verticalRatio > 0.55) {
-        return i;
-      }
-    }
-    return null;
-  }
-
-  bool _isLikelyOcrNoiseLine(String line) {
-    final compact = line.replaceAll(' ', '');
-    if (meaningfulShortOcrText(compact)) return false;
-    if (compact.isEmpty) {
-      return true;
-    }
-    if (compact.length <= 2 &&
-        !RegExp(r'[\u4e00-\u9fffA-Za-z0-9]').hasMatch(compact)) {
-      return true;
-    }
-    if (compact.runes.length == 1) {
-      return true;
-    }
-    if (RegExp(r'^\d{1,2}[:：]\d{2}[oO0Il1|]{1,8}$').hasMatch(compact)) {
-      return true;
-    }
-    final lower = compact.toLowerCase();
-    final fileUiHits = [
-      'kb',
-      'mb',
-      'pdf',
-      'jpg',
-      'jpeg',
-      'png',
-      'app',
-      'com.tencent',
-      'screenshot',
-    ].where(lower.contains).length;
-    final hasTime = RegExp(r'^\<?\d{1,2}[:：]\d{2}').hasMatch(compact);
-    if (hasTime && fileUiHits >= 1) {
-      return true;
-    }
-    if (fileUiHits >= 3 && compact.length < 120) {
-      return true;
-    }
-
-    final validMatches = RegExp(
-      r'[\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9]',
-    ).allMatches(compact).length;
-    final punctuationMatches = RegExp(
-      r'''[^\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9\s]''',
-    ).allMatches(compact).length;
-    final length = compact.runes.length;
-    final validRatio = validMatches / length;
-    final punctuationRatio = punctuationMatches / length;
-    if (hasTime && (fileUiHits >= 1 || punctuationRatio > 0.22)) {
-      return true;
-    }
-    if (RegExp(r'\d+(\.\d+)?(kb|mb|gb)').hasMatch(lower) && fileUiHits >= 1) {
-      return true;
-    }
-    if (length >= 24 && validRatio < 0.42 && punctuationRatio > 0.32) {
-      return true;
-    }
-
-    final mojibakeHits = RegExp(
-      r'[ÅÄÃÕÊËÆØÐÞðþŁłŽžİı]',
-    ).allMatches(compact).length;
-    if (length >= 18 && mojibakeHits >= 2 && punctuationRatio > 0.18) {
-      return true;
-    }
-    return false;
-  }
-
-  static String _ocrDedupeKey(String value) {
-    return value
-        .toLowerCase()
-        .replaceAll(RegExp(r'\s+'), '')
-        .replaceAll(
-          RegExp(r'''[，。、“”‘’：:；;,.!?！？()\[\]{}<>《》\-_/\\|"'`~·]'''),
-          '',
-        )
-        .trim();
-  }
-
-  static bool _isSimilarOcrText(String a, String b) {
-    final left = _ocrDedupeKey(a);
-    final right = _ocrDedupeKey(b);
-    if (left.length < 12 || right.length < 12) {
-      return false;
-    }
-    final longer = math.max(left.runes.length, right.runes.length);
-    if ((left.runes.length - right.runes.length).abs() >
-        math.max(2, longer * 0.18)) {
-      return false;
-    }
-    return _boundedEditDistance(left, right, 2) <= 2;
-  }
-
-  static int _boundedEditDistance(String a, String b, int maxDistance) {
-    final left = a.runes.toList();
-    final right = b.runes.toList();
-    if ((left.length - right.length).abs() > maxDistance) {
-      return maxDistance + 1;
-    }
-    var previous = List<int>.generate(right.length + 1, (index) => index);
-    for (var i = 1; i <= left.length; i++) {
-      final current = List<int>.filled(right.length + 1, 0);
-      current[0] = i;
-      var rowMin = current[0];
-      for (var j = 1; j <= right.length; j++) {
-        final substitution =
-            previous[j - 1] + (left[i - 1] == right[j - 1] ? 0 : 1);
-        final insertion = current[j - 1] + 1;
-        final deletion = previous[j] + 1;
-        current[j] = math.min(substitution, math.min(insertion, deletion));
-        rowMin = math.min(rowMin, current[j]);
-      }
-      if (rowMin > maxDistance) {
-        return maxDistance + 1;
-      }
-      previous = current;
-    }
-    return previous.last;
-  }
-
-  bool _hasEnoughCapturedText(_CapturedWebpage captured) {
-    final compact = captured.plainText.replaceAll(RegExp(r'\s+'), '').trim();
-    if (compact.length >= 60) {
-      return true;
-    }
-    final markdownText = captured.markdown
-        .replaceAll(RegExp(r'---[\s\S]*?---'), '')
-        .replaceAll(RegExp(r'[#>*`\-\[\]()]'), '')
-        .replaceAll(RegExp(r'\s+'), '')
-        .trim();
-    return markdownText.length >= 60;
   }
 
   String _firstLine(String value, {required String fallback}) {
@@ -2708,42 +1370,8 @@ ${jsonEncode(payload)}
         : cleaned;
   }
 
-  String _titleFromOcr(String candidate, String fallback) {
-    final cleaned = _cleanOcrTitle(candidate);
-    return cleaned.isEmpty ? fallback : cleaned;
-  }
-
-  String _cleanOcrTitle(String value) {
-    final cleaned = value
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .replaceAll(RegExp(r'^[\-•●▪▫*#]+'), '')
-        .trim();
-    if (cleaned.length < 2) {
-      return '';
-    }
-    if (_isLikelyOcrNoiseLine(cleaned)) {
-      return '';
-    }
-    return cleaned.runes.length > 42
-        ? String.fromCharCodes(cleaned.runes.take(42)).trim()
-        : cleaned;
-  }
-
   String _safeFilename(String value) {
     return value.replaceAll(RegExp(r'[\\/:*?"<>|#\[\]^]'), '_');
-  }
-
-  bool _looksBlockedPage(String html) {
-    final lower = html.toLowerCase();
-    return lower.contains('环境异常') ||
-        lower.contains('访问过于频繁') ||
-        lower.contains('verify') && lower.contains('wechat') ||
-        lower.contains('当前环境异常') ||
-        lower.contains('请在微信客户端打开');
-  }
-
-  static String _yamlValue(String value) {
-    return jsonEncode(value);
   }
 
   int _asInt(Object? value) {
@@ -2752,83 +1380,4 @@ ${jsonEncode(payload)}
     }
     return int.tryParse('$value') ?? 0;
   }
-
-  Future<void> _deleteIfExists(String path) async {
-    if (path.isEmpty) {
-      return;
-    }
-    final file = File(path);
-    if (await file.exists()) {
-      await file.delete();
-    }
-  }
-}
-
-class _CapturedWebpage {
-  const _CapturedWebpage({
-    required this.title,
-    required this.markdown,
-    required this.plainText,
-  });
-
-  final String title;
-  final String markdown;
-  final String plainText;
-}
-
-class _ExtractedPdf {
-  const _ExtractedPdf({
-    required this.markdown,
-    required this.plainText,
-    this.hasText = false,
-    this.failed = false,
-  });
-
-  final bool hasText;
-  final bool failed;
-
-  final String markdown;
-  final String plainText;
-}
-
-class _ExtractedOcr {
-  const _ExtractedOcr({
-    required this.hasText,
-    required this.suggestedTitle,
-    required this.markdown,
-    required this.plainText,
-  });
-
-  final bool hasText;
-  final String suggestedTitle;
-  final String markdown;
-  final String plainText;
-}
-
-class _OcrTile {
-  const _OcrTile({
-    required this.file,
-    required this.top,
-    required this.height,
-    required this.scale,
-  });
-
-  final File file;
-  final int top;
-  final int height;
-  final double scale;
-}
-
-class _SharedWebpageText {
-  const _SharedWebpageText({required this.url, required this.title});
-
-  final String url;
-  final String title;
-}
-
-class _WebRequestProfile {
-  const _WebRequestProfile({required this.userAgent, required this.referer});
-
-  final String userAgent;
-  final String referer;
 }

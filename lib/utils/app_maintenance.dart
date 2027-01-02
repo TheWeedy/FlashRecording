@@ -51,11 +51,9 @@ class AppMaintenance {
     }
     _locked = true;
     if (_activeWrites == 0) return;
-    final hook = debugOnLockWaiting;
-    if (hook != null) await hook();
-    final idle = Completer<void>();
-    _idle = idle;
+    final idle = _idle = Completer<void>();
     try {
+      await debugOnLockWaiting?.call();
       await idle.future.timeout(timeout);
     } catch (_) {
       _locked = false;

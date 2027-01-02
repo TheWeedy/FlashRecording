@@ -43,16 +43,19 @@ OcrLine _replace(OcrLine line, String text) => OcrLine(
 /// Only extend an unambiguous Latin token when its location agrees. Never
 /// replace a mixed Chinese line with the Latin recognizer's whole line.
 String fuseLatin(String primary, String latin, double relativeX) {
-  if (!RegExp(r'^[A-Z]{2,6}$').hasMatch(latin) || !_han.hasMatch(primary))
+  if (!RegExp(r'^[A-Z]{2,6}$').hasMatch(latin) || !_han.hasMatch(primary)) {
     return primary;
+  }
   final tokens = RegExp(r'[A-Za-z0-9]+').allMatches(primary).toList();
   if (tokens.length != 1) return primary;
   final token = tokens.single;
   final old = token[0]!;
   if (latin.length != old.length + 1 ||
       !latin.startsWith(old) ||
-      ((token.start + old.length / 2) / primary.length - relativeX).abs() > .16)
+      ((token.start + old.length / 2) / primary.length - relativeX).abs() >
+          .16) {
     return primary;
+  }
   return primary.replaceRange(token.start, token.end, latin);
 }
 
@@ -70,8 +73,9 @@ String chooseReading(
       _numbers(base) != _numbers(alt) ||
       (base.length - alt.length).abs() > base.length * .22 + 1 ||
       (_han.hasMatch(base) && !_han.hasMatch(alt)) ||
-      RegExp(r'[�□]').hasMatch(alt))
+      RegExp(r'[�□]').hasMatch(alt)) {
     return base;
+  }
   if (base.replaceAll(' ', '') == alt.replaceAll(' ', '')) {
     return alt.length > base.length ? alt : base;
   }
@@ -117,15 +121,17 @@ Future<String> refineOcr(
               ],
           ],
         });
-    if (results == null || results.length != ids.length)
+    if (results == null || results.length != ids.length) {
       return 'ML Kit (fallback)';
+    }
     var checked = 0;
     for (var j = 0; j < ids.length; j++) {
       final result = results[j];
       if (result is! Map ||
           result['text'] is! String ||
-          result['score'] is! num)
+          result['score'] is! num) {
         continue;
+      }
       final i = ids[j], line = lines[i];
       final text = chooseReading(
         line.text,

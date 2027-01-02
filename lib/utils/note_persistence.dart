@@ -96,11 +96,19 @@ class NotePersistenceService {
         'updated_at': note.updatedAt.toIso8601String(),
         'archived_at': note.archivedAt?.toIso8601String(),
       };
-      await db.insert(
-        'notes',
-        row,
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.transaction((txn) async {
+        await txn.insert(
+          'notes',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        await _deletedRecordService.clearDeletion(
+          entityType: DeletedRecordService.entityNote,
+          entityId: note.id,
+          executor: txn,
+        );
+      });
+      _notify([note.id]);
       // Independent local recovery store: retain the last 20 distinct checkpoints per entry.
       final backup = await _backup();
       await backup.transaction((txn) async {
@@ -138,60 +146,36 @@ class NotePersistenceService {
           [note.id, note.id],
         );
       });
-      await _deletedRecordService.clearDeletion(
-        entityType: DeletedRecordService.entityNote,
-        entityId: note.id,
-      );
-      CloudSyncService.instance.scheduleSync();
-      unawaited(
-        CloudSyncService.instance.pushLocalRecordNow(
-          entityType: DeletedRecordService.entityNote,
-          localId: note.id,
-        ),
-      );
     });
   }
 
-  Future<void> archiveNote(String id) {
-    return AppMaintenance.guardWrite(() async {
-      final db = await LocalDatabase.instance.database;
-      await db.update(
-        'notes',
-        {
-          'archived_at': DateTime.now().toIso8601String(),
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-      CloudSyncService.instance.scheduleSync();
+  void _notify(Iterable<String> ids) {
+    final sync = CloudSyncService.instance;
+    sync.scheduleSync();
+    for (final id in ids) {
       unawaited(
-        CloudSyncService.instance.pushLocalRecordNow(
+        sync.pushLocalRecordNow(
           entityType: DeletedRecordService.entityNote,
           localId: id,
         ),
       );
-    });
+    }
   }
 
-  Future<void> restoreNote(String id) {
-    return AppMaintenance.guardWrite(() async {
-      final db = await LocalDatabase.instance.database;
-      await db.update(
-        'notes',
-        {'archived_at': null, 'updated_at': DateTime.now().toIso8601String()},
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-      CloudSyncService.instance.scheduleSync();
-      unawaited(
-        CloudSyncService.instance.pushLocalRecordNow(
-          entityType: DeletedRecordService.entityNote,
-          localId: id,
-        ),
-      );
-    });
-  }
+  Future<void> archiveNote(String id) => _archive(id, true);
+  Future<void> restoreNote(String id) => _archive(id, false);
+  Future<void> _archive(String id, bool archived) =>
+      AppMaintenance.guardWrite(() async {
+        final db = await LocalDatabase.instance.database;
+        final stamp = DateTime.now().toIso8601String();
+        await db.update(
+          'notes',
+          {'archived_at': archived ? stamp : null, 'updated_at': stamp},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        _notify([id]);
+      });
 
   Future<void> deleteNotes(Iterable<String> ids) {
     return AppMaintenance.guardWrite(() async {
@@ -215,15 +199,7 @@ class NotePersistenceService {
           );
         }
       });
-      CloudSyncService.instance.scheduleSync();
-      for (final id in idList) {
-        unawaited(
-          CloudSyncService.instance.pushLocalRecordNow(
-            entityType: DeletedRecordService.entityNote,
-            localId: id,
-          ),
-        );
-      }
+      _notify(idList);
     });
   }
 

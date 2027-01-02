@@ -2,8 +2,9 @@ import 'dart:math' as math;
 
 /// Bound enlargement to small portrait captures. Larger inputs stay native.
 double ocrImageScale(int width, int height) {
-  if (width <= 0 || width >= 800 || height < width || height > width * 5)
+  if (width <= 0 || width >= 800 || height < width || height > width * 5) {
     return 1;
+  }
   return math.min(2.0, 1080 / width);
 }
 
@@ -79,8 +80,10 @@ List<OcrLine> orderedOcrRows(List<OcrLine> sorted, {required bool screenshot}) {
     while (i < sorted.length) {
       final next = sorted[i];
       final overlap = math.min(anchor.bottom, next.bottom) - next.top;
-      if (overlap <= 0 || overlap < .58 * math.max(anchor.height, next.height))
+      if (overlap <= 0 ||
+          overlap < .58 * math.max(anchor.height, next.height)) {
         break;
+      }
       row.add(next);
       i++;
     }
@@ -90,8 +93,9 @@ List<OcrLine> orderedOcrRows(List<OcrLine> sorted, {required bool screenshot}) {
         result.isEmpty &&
         anchor.top < anchor.height * 3 &&
         i < sorted.length &&
-        _statusRow(text))
+        _statusRow(text)) {
       continue;
+    }
     final source = screenshot && ocrSourceRow(text);
     var current = row.first;
     for (final next in row.skip(1)) {
@@ -129,8 +133,9 @@ String ocrHeadline(List<String> parts, String fallback) {
         ocrSourceRow(text) ||
         _statusRow(text) ||
         RegExp(r'^\d{1,2}[:：]\d{2}$').hasMatch(text) ||
-        !RegExp(r'[\u3400-\u9fff\u3040-\u30ffA-Za-z]').hasMatch(text))
+        !RegExp(r'[\u3400-\u9fff\u3040-\u30ffA-Za-z]').hasMatch(text)) {
       continue;
+    }
     // Short logos preceding the first news caption are weak candidates.
     if (short == null &&
         text.runes.length < 6 &&

@@ -56,7 +56,7 @@ class AppLocalizations {
   );
   String get planOther => ui('其他', 'Other', 'その他');
   String planStreak(int days) =>
-      ui('连续 $days 天', '$days-day streak', '${days}日連続');
+      ui('连续 $days 天', '$days-day streak', '$days日連続');
 
   String get appName => 'Record My Time';
   String get ok => ui('好的', 'OK', 'OK');
@@ -665,6 +665,9 @@ class AppLocalizations {
       'The selected file no longer exists.': '所选文件已不存在。',
       'Could not prepare the backup file.': '无法生成备份文件。',
       'The backup file is invalid.': '备份文件无效。',
+      'The backup contains missing or damaged note attachments.':
+          '备份中有缺失或损坏的日记附件，请先完成同步。',
+      'The backup is missing a referenced attachment.': '备份缺少引用的文件。',
       'The backup does not contain a database.': '备份中没有数据库。',
       'The backup database is not compatible.': '备份数据库不兼容。',
       'Could not restore the backup.': '无法恢复备份。',
@@ -692,6 +695,10 @@ class AppLocalizations {
       'The selected file no longer exists.': '選択したファイルは存在しません。',
       'Could not prepare the backup file.': 'バックアップファイルを作成できませんでした。',
       'The backup file is invalid.': 'バックアップファイルが無効です。',
+      'The backup contains missing or damaged note attachments.':
+          '日記の添付ファイルが破損または不足しています。先に同期してください。',
+      'The backup is missing a referenced attachment.':
+          '参照先のファイルがバックアップにありません。',
       'The backup does not contain a database.': 'バックアップにデータベースが含まれていません。',
       'The backup database is not compatible.': 'バックアップデータベースに互換性がありません。',
       'Could not restore the backup.': 'バックアップを復元できませんでした。',

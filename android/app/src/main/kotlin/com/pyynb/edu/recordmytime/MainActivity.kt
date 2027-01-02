@@ -10,6 +10,7 @@ import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 
 class MainActivity : FlutterActivity() {
     private val photos by lazy { NotePhotos(this) }
@@ -150,7 +151,11 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "recordmytime/backup")
+        // Waiting for share writers can take seconds. Keep pause and resume
+        // ordered on one engine-managed queue, off the Android UI thread.
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "recordmytime/backup", StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue())
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pause" -> result.success(ShareOcrScheduler.enterMaintenance(applicationContext))

@@ -40,13 +40,7 @@ class ManagedFileCleanup {
     await batch.commit(noResult: true);
   }
 
-  static Future<void> drain() {
-    return AppMaintenance.guardWrite(() async {
-      final db = await LocalDatabase.instance.database;
-      final basePath = await ManagedFilePaths.basePath();
-      await drainWith(db, basePath);
-    });
-  }
+  static Future<void> drain() => AppMaintenance.guardWrite(drainUnsafe);
 
   /// For callers that already hold an AppMaintenance write permit.
   static Future<void> drainUnsafe() async {
@@ -75,10 +69,7 @@ class ManagedFileCleanup {
       }
     }
     if (includeQueue) {
-      final queued = await db.query(
-        'file_cleanup_queue',
-        columns: ['path'],
-      );
+      final queued = await db.query('file_cleanup_queue', columns: ['path']);
       for (final row in queued) {
         if (ManagedFilePaths.referencesManagedPath(
           '${row['path'] ?? ''}',
@@ -122,9 +113,10 @@ class ManagedFileCleanup {
           continue;
         }
         if (await ManagedFilePaths.isControlledKnowledgeFile(
-          target,
-          basePath,
-        ) == false) {
+              target,
+              basePath,
+            ) ==
+            false) {
           // Keep both file and queue entry so cleanup can retry later.
           continue;
         }
@@ -132,12 +124,13 @@ class ManagedFileCleanup {
           await removeQueueEntry();
           continue;
         }
-        if (await ManagedFilePaths.isControlledKnowledgeFile(
+        if (!await ManagedFilePaths.isControlledKnowledgeFile(
           target,
           basePath,
         )) {
-          await disk.delete();
+          continue;
         }
+        await disk.delete();
         await removeQueueEntry();
       } catch (_) {
         // Leave the queue entry so cleanup can retry later.

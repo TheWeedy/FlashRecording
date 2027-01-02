@@ -40,8 +40,9 @@ class AiService {
     if (imageUrl != null &&
         (settings.baseUrl != approvedBaseUrl ||
             uri.scheme != 'https' ||
-            uri.authority != Uri.parse(settings.baseUrl).authority))
+            uri.authority != Uri.parse(settings.baseUrl).authority)) {
       throw const AiServiceException('Provider changed.');
+    }
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
 

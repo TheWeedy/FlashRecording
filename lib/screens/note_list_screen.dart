@@ -197,25 +197,12 @@ class NoteListScreenState extends State<NoteListScreen>
     if (selectedIds.isEmpty) {
       return;
     }
-    final shouldDelete =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => MiuixPrompt(
-            title: Text(context.l10n.deleteSelectedNotes),
-            content: Text(context.l10n.deleteNotesMessage(selectedIds.length)),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: Text(context.l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(context.l10n.delete),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final shouldDelete = await MiuixPrompt.confirm(
+      context,
+      title: context.l10n.deleteSelectedNotes,
+      message: context.l10n.deleteNotesMessage(selectedIds.length),
+      action: context.l10n.delete,
+    );
     if (!shouldDelete) {
       return;
     }

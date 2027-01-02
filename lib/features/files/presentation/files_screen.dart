@@ -1,3 +1,4 @@
+import 'file_menu_action.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
@@ -934,72 +935,23 @@ class FilesScreenState extends State<FilesScreen>
   }
 
   Future<void> _showRenameTagDialog(FileTag tag) async {
-    final controller = TextEditingController(text: tag.name);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return MiuixPrompt(
-          title: Text(context.l10n.rename),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(labelText: context.l10n.newTag),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(context.l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final navigator = Navigator.of(dialogContext);
-                try {
-                  await _service.renameTag(id: tag.id, name: controller.text);
-                  if (!mounted) {
-                    return;
-                  }
-                  navigator.pop();
-                  await _load();
-                } on FileLibraryException catch (error) {
-                  if (!mounted) {
-                    return;
-                  }
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(context.l10n.localizeError(error.message)),
-                    ),
-                  );
-                }
-              },
-              child: Text(context.l10n.save),
-            ),
-          ],
-        );
-      },
+    final changed = await MiuixPrompt.rename(
+      context,
+      title: context.l10n.rename,
+      label: context.l10n.newTag,
+      initial: tag.name,
+      save: (name) => _service.renameTag(id: tag.id, name: name),
     );
-    controller.dispose();
+    if (changed && mounted) await _load();
   }
 
   Future<void> _deleteTag(FileTag tag) async {
-    final shouldDelete =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => MiuixPrompt(
-            title: Text(context.l10n.deleteTagTitle(tag.name)),
-            content: Text(context.l10n.deleteTagBody),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: Text(context.l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(context.l10n.delete),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final shouldDelete = await MiuixPrompt.confirm(
+      context,
+      title: context.l10n.deleteTagTitle(tag.name),
+      message: context.l10n.deleteTagBody,
+      action: context.l10n.delete,
+    );
     if (!shouldDelete) {
       return;
     }
@@ -1047,53 +999,14 @@ class FilesScreenState extends State<FilesScreen>
   }
 
   Future<void> _showRenameItemDialog(FileItem item) async {
-    final controller = TextEditingController(text: item.title);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return MiuixPrompt(
-          title: Text(context.l10n.renameFile),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(labelText: context.l10n.name),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(context.l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final navigator = Navigator.of(dialogContext);
-                try {
-                  await _service.renameItem(
-                    id: item.id,
-                    title: controller.text,
-                  );
-                  if (!mounted) {
-                    return;
-                  }
-                  navigator.pop();
-                  await _load();
-                } on FileLibraryException catch (error) {
-                  if (!mounted) {
-                    return;
-                  }
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(context.l10n.localizeError(error.message)),
-                    ),
-                  );
-                }
-              },
-              child: Text(context.l10n.save),
-            ),
-          ],
-        );
-      },
+    final changed = await MiuixPrompt.rename(
+      context,
+      title: context.l10n.renameFile,
+      label: context.l10n.name,
+      initial: item.title,
+      save: (title) => _service.renameItem(id: item.id, title: title),
     );
-    controller.dispose();
+    if (changed && mounted) await _load();
   }
 
   Future<void> _showAiTitleSheet() async {
@@ -1232,25 +1145,12 @@ class FilesScreenState extends State<FilesScreen>
     if (idList.isEmpty) {
       return false;
     }
-    final shouldDelete =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => MiuixPrompt(
-            title: Text(context.l10n.deleteSelectedFiles),
-            content: Text(context.l10n.deleteFilesMessage(idList.length)),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: Text(context.l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(context.l10n.delete),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final shouldDelete = await MiuixPrompt.confirm(
+      context,
+      title: context.l10n.deleteSelectedFiles,
+      message: context.l10n.deleteFilesMessage(idList.length),
+      action: context.l10n.delete,
+    );
     if (!shouldDelete) {
       return false;
     }
@@ -1451,7 +1351,7 @@ class FilesScreenState extends State<FilesScreen>
               itemBuilder: (context) => [
                 PopupMenuItem(
                   value: 'open',
-                  child: _FileMenuAction(
+                  child: FileMenuAction(
                     icon: Icons.open_in_new,
                     label: context.l10n.openExternally,
                   ),
@@ -1459,21 +1359,21 @@ class FilesScreenState extends State<FilesScreen>
                 if (!archived)
                   PopupMenuItem(
                     value: 'tag',
-                    child: _FileMenuAction(
+                    child: FileMenuAction(
                       icon: Icons.sell_outlined,
                       label: context.l10n.editTags,
                     ),
                   ),
                 PopupMenuItem(
                   value: 'rename',
-                  child: _FileMenuAction(
+                  child: FileMenuAction(
                     icon: Icons.edit_outlined,
                     label: context.l10n.rename,
                   ),
                 ),
                 PopupMenuItem(
                   value: archived ? 'restore' : 'archive',
-                  child: _FileMenuAction(
+                  child: FileMenuAction(
                     icon: archived
                         ? Icons.unarchive_outlined
                         : Icons.archive_outlined,
@@ -1484,7 +1384,7 @@ class FilesScreenState extends State<FilesScreen>
                 ),
                 PopupMenuItem(
                   value: 'delete',
-                  child: _FileMenuAction(
+                  child: FileMenuAction(
                     icon: Icons.delete_outline,
                     label: context.l10n.delete,
                   ),
@@ -1958,28 +1858,28 @@ class FilesScreenState extends State<FilesScreen>
         if (!archived)
           PopupMenuItem(
             value: 'tag',
-            child: _FileMenuAction(
+            child: FileMenuAction(
               icon: Icons.sell_outlined,
               label: context.l10n.editTags,
             ),
           ),
         PopupMenuItem(
           value: 'rename',
-          child: _FileMenuAction(
+          child: FileMenuAction(
             icon: Icons.edit_outlined,
             label: context.l10n.rename,
           ),
         ),
         PopupMenuItem(
           value: archived ? 'restore' : 'archive',
-          child: _FileMenuAction(
+          child: FileMenuAction(
             icon: archived ? Icons.unarchive_outlined : Icons.archive_outlined,
             label: archived ? context.l10n.restore : context.l10n.archive,
           ),
         ),
         PopupMenuItem(
           value: 'delete',
-          child: _FileMenuAction(
+          child: FileMenuAction(
             icon: Icons.delete_outline,
             label: context.l10n.delete,
             color: AppTheme.resolve(context, AppTheme.danger),
@@ -2023,41 +1923,6 @@ class FilesScreenState extends State<FilesScreen>
   String _formatDateTime(DateTime value) {
     return '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')} '
         '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
-  }
-}
-
-class _FileMenuAction extends StatelessWidget {
-  const _FileMenuAction({
-    required this.icon,
-    required this.label,
-    this.color = AppTheme.ink,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 20, color: color),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: color,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 

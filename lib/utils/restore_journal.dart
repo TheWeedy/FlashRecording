@@ -8,8 +8,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'local_database.dart';
 import 'managed_file_paths.dart';
+import 'serial_queue.dart';
+import 'storage/database_session.dart';
 
 class RestoreJournalLease {
   RestoreJournalLease._();
@@ -40,6 +41,7 @@ class RestoreJournal {
   static const _validPhases = {
     'staging',
     'prepared',
+    'copying_database',
     'old_database_saved',
     'database_replaced',
     'old_knowledge_moved',
@@ -50,8 +52,8 @@ class RestoreJournal {
   };
 
   static bool _switchInProgress = false;
-  static Future<void> _journalQueue = Future<void>.value();
-  static Future<void> _mutationQueue = Future<void>.value();
+  static final _journalQueue = SerialQueue();
+  static final _mutationQueue = SerialQueue();
 
   @visibleForTesting
   static Future<void> Function()? debugOnBeforeJournalWrite;
@@ -67,24 +69,19 @@ class RestoreJournal {
         StateError('Nested journal lock acquisition is not allowed.'),
       );
     }
-    final completer = Completer<T>();
-    _journalQueue = _journalQueue.then((_) async {
+    return _journalQueue.run(() async {
       final lease = RestoreJournalLease._();
       _activeLease = lease;
       try {
-        final value = await runZoned(
+        return await runZoned(
           () => action(lease),
           zoneValues: {_leaseZoneKey: lease},
         );
-        completer.complete(value);
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
       } finally {
         lease._ended = true;
-        if (identical(_activeLease, lease)) _activeLease = null;
+        _activeLease = null;
       }
     });
-    return completer.future;
   }
 
   static bool _ownsLease(RestoreJournalLease lease) =>
@@ -107,14 +104,9 @@ class RestoreJournal {
     if (lease != null) lease._recoveryCompleted = false;
   }
 
-  static bool get _ownsCurrentZoneLease {
-    final token = Zone.current[_leaseZoneKey];
-    return token is RestoreJournalLease && _ownsLease(token);
-  }
-
   static Future<T> _withJournalMutation<T>(Future<T> Function() action) {
-    if (!_ownsCurrentZoneLease) {
-      if (LocalDatabase.instance.isInExclusiveMaintenance) {
+    if (!isInsideJournalLease) {
+      if (DatabaseSession.shared.locked) {
         return Future<T>.error(
           StateError(
             'Journal mutation during maintenance requires the owning lock.',
@@ -122,7 +114,7 @@ class RestoreJournal {
         );
       }
       return runWithJournalLock((_) {
-        if (!_ownsCurrentZoneLease) {
+        if (!isInsideJournalLease) {
           throw StateError('Journal mutation requires the owning lock.');
         }
         return _enqueueMutation(action);
@@ -131,20 +123,13 @@ class RestoreJournal {
     return _enqueueMutation(action);
   }
 
-  static Future<T> _enqueueMutation<T>(Future<T> Function() action) {
-    final completer = Completer<T>();
-    _mutationQueue = _mutationQueue.then((_) async {
-      try {
-        if (!_ownsCurrentZoneLease) {
+  static Future<T> _enqueueMutation<T>(Future<T> Function() action) =>
+      _mutationQueue.run(() {
+        if (!isInsideJournalLease) {
           throw StateError('Journal mutation lease has expired.');
         }
-        completer.complete(await action());
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    });
-    return completer.future;
-  }
+        return action();
+      });
 
   static void beginSwitch() {
     _switchInProgress = true;
@@ -248,9 +233,7 @@ class RestoreJournal {
       if (await backup.exists()) await backup.delete();
       await backupTemp.rename(backup.path);
     }
-    if (await target.exists()) {
-      await target.delete();
-    }
+    // Never unlink the last authoritative phase before publishing its successor.
     await temp.rename(target.path);
   }
 
@@ -271,19 +254,16 @@ class RestoreJournal {
     RestoreJournalLease? lease,
   }) async {
     if (lease == null) {
-      final dbLease = await LocalDatabase.instance
-          .acquireExclusiveMaintenance();
+      final session = DatabaseSession.shared;
+      final dbLease = await session.acquire(wait: true);
       try {
-        await LocalDatabase.instance.runExclusive(
-          dbLease,
-          () => LocalDatabase.instance.close(),
-        );
+        await session.exclusive(dbLease, session.close);
         await runWithJournalLock(
           (ownedLease) =>
               recoverIfNeeded(basePath: basePath, lease: ownedLease),
         );
       } finally {
-        LocalDatabase.instance.endExclusiveMaintenance(dbLease);
+        session.release(dbLease);
       }
       return;
     }
@@ -350,7 +330,7 @@ class RestoreJournal {
     Map<String, dynamic> journal,
     RestoreJournalLease lease,
   ) {
-    if (!_ownsLease(lease) || !_ownsCurrentZoneLease) {
+    if (!_ownsLease(lease) || !isInsideJournalLease) {
       return Future<void>.error(
         StateError('Trusted rollback requires the owning journal lease.'),
       );
@@ -371,7 +351,7 @@ class RestoreJournal {
     Map<String, dynamic> journal, {
     required bool trustedProcessState,
   }) async {
-    if (!_ownsCurrentZoneLease) {
+    if (!isInsideJournalLease) {
       throw StateError('Rollback requires the owning journal lock.');
     }
     if (!_isCompleteJournal(journal)) {
@@ -393,7 +373,12 @@ class RestoreJournal {
       final hasOldCopies =
           await Directory(oldDatabaseDir(basePath)).exists() ||
           await Directory(oldKnowledgePath(basePath)).exists();
-      if (hasOldCopies && !trustedProcessState) {
+      // In the new protocol the authoritative phase advances before
+      // installation. Missing markers in older/ambiguous phases still fail closed.
+      final copying =
+          journal['phase'] == 'copying_database' &&
+          !await Directory(oldKnowledgePath(basePath)).exists();
+      if (hasOldCopies && !trustedProcessState && !copying) {
         throw RestoreRecoveryException(
           'Rollback cannot prove whether the target was modified (touch markers '
           'missing). Recovery files were preserved at ${directoryPath(basePath)}.',

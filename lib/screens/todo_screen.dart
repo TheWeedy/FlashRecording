@@ -229,40 +229,14 @@ class TodoScreenState extends State<TodoScreen>
   }
 
   Future<void> _showEditTodoDialog(TodoItem item) async {
-    final titleController = TextEditingController(text: item.title);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        final l10n = dialogContext.l10n;
-        final navigator = Navigator.of(dialogContext);
-        return MiuixPrompt(
-          title: Text(l10n.renameTaskTag),
-          content: TextField(
-            controller: titleController,
-            autofocus: true,
-            decoration: InputDecoration(labelText: l10n.title),
-          ),
-          actions: [
-            TextButton(onPressed: navigator.pop, child: Text(l10n.cancel)),
-            FilledButton(
-              onPressed: () async {
-                final title = titleController.text.trim();
-                if (title.isEmpty) {
-                  return;
-                }
-                await _service.updateTodoTitle(id: item.id, title: title);
-                if (!mounted) {
-                  return;
-                }
-                navigator.pop();
-                await _loadTodos();
-              },
-              child: Text(l10n.save),
-            ),
-          ],
-        );
-      },
+    final changed = await MiuixPrompt.rename(
+      context,
+      title: context.l10n.renameTaskTag,
+      label: context.l10n.title,
+      initial: item.title,
+      save: (title) => _service.updateTodoTitle(id: item.id, title: title),
     );
+    if (changed && mounted) await _loadTodos();
   }
 
   Future<void> _showColorDialog(TodoItem item) async {
@@ -350,29 +324,16 @@ class TodoScreenState extends State<TodoScreen>
   }
 
   Future<void> _showNotificationSettingsPrompt() async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        final l10n = dialogContext.l10n;
-        final navigator = Navigator.of(dialogContext);
-        return MiuixPrompt(
-          title: Text(l10n.notificationsOff),
-          content: Text(l10n.notificationsOffMessage),
-          actions: [
-            TextButton(onPressed: navigator.pop, child: Text(l10n.notNow)),
-            FilledButton(
-              onPressed: () {
-                navigator.pop();
-                unawaited(
-                  NotificationService.instance.openNotificationSettings(),
-                );
-              },
-              child: Text(l10n.openSettings),
-            ),
-          ],
-        );
-      },
-    );
+    final l = context.l10n;
+    if (await MiuixPrompt.confirm(
+      context,
+      title: l.notificationsOff,
+      message: l.notificationsOffMessage,
+      action: l.openSettings,
+      cancel: l.notNow,
+    )) {
+      await NotificationService.instance.openNotificationSettings();
+    }
   }
 
   Future<void> _restoreTodo(TodoItem item) async {

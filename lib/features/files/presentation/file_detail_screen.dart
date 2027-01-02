@@ -1,3 +1,4 @@
+import 'file_menu_action.dart';
 import 'ocr_controls.dart';
 import '../data/ocr_engine.dart';
 import '../../../utils/ai_service.dart';
@@ -196,45 +197,19 @@ class _FileDetailScreenState extends State<FileDetailScreen>
   }
 
   Future<void> _showRenameDialog() async {
-    final controller = TextEditingController(text: _item.title);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        final l10n = dialogContext.l10n;
-        return MiuixPrompt(
-          title: Text(l10n.renameFile),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(labelText: l10n.name),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final navigator = Navigator.of(dialogContext);
-                await _service.renameItem(id: _item.id, title: controller.text);
-                final updated = await _service.findById(_item.id);
-                if (!mounted) {
-                  return;
-                }
-                if (updated != null) {
-                  setState(() {
-                    _item = updated;
-                  });
-                }
-                navigator.pop();
-              },
-              child: Text(l10n.save),
-            ),
-          ],
-        );
-      },
+    final item = _item;
+    final changed = await MiuixPrompt.rename(
+      context,
+      title: context.l10n.renameFile,
+      label: context.l10n.name,
+      initial: item.title,
+      save: (title) => _service.renameItem(id: item.id, title: title),
     );
-    controller.dispose();
+    if (!mounted || !changed) return;
+    final updated = await _service.findById(item.id);
+    if (mounted && updated != null && _item.id == item.id) {
+      setState(() => _item = updated);
+    }
   }
 
   Future<void> _generateAiTitle() async {
@@ -369,7 +344,7 @@ class _FileDetailScreenState extends State<FileDetailScreen>
             PopupMenuItem(
               value: 'ai-title',
               enabled: !_isGeneratingAiTitle,
-              child: _MenuAction(
+              child: FileMenuAction(
                 icon: Icons.auto_awesome_outlined,
                 label: context.l10n.generateAiTitle,
               ),
@@ -377,7 +352,7 @@ class _FileDetailScreenState extends State<FileDetailScreen>
             if (item.originalUrl.isNotEmpty)
               PopupMenuItem(
                 value: 'copy-url',
-                child: _MenuAction(
+                child: FileMenuAction(
                   icon: Icons.copy_outlined,
                   label: context.l10n.copyUrl,
                 ),
@@ -385,7 +360,7 @@ class _FileDetailScreenState extends State<FileDetailScreen>
             if (item.originalUrl.isNotEmpty || item.localPath.isNotEmpty)
               PopupMenuItem(
                 value: 'source',
-                child: _MenuAction(
+                child: FileMenuAction(
                   icon: Icons.open_in_browser_outlined,
                   label: context.l10n.source,
                 ),
@@ -393,7 +368,7 @@ class _FileDetailScreenState extends State<FileDetailScreen>
             if (item.localPath.isNotEmpty || item.markdownPath.isNotEmpty)
               PopupMenuItem(
                 value: 'open',
-                child: _MenuAction(
+                child: FileMenuAction(
                   icon: Icons.open_in_new,
                   label: context.l10n.openExternally,
                 ),
@@ -404,7 +379,7 @@ class _FileDetailScreenState extends State<FileDetailScreen>
                 !_isRefreshingMarkdown)
               PopupMenuItem(
                 value: 'update-markdown',
-                child: _MenuAction(
+                child: FileMenuAction(
                   icon: Icons.travel_explore,
                   label: context.l10n.updateMarkdown,
                 ),
@@ -414,7 +389,7 @@ class _FileDetailScreenState extends State<FileDetailScreen>
                 !_isRefreshingMarkdown)
               PopupMenuItem(
                 value: 'update-pdf-markdown',
-                child: _MenuAction(
+                child: FileMenuAction(
                   icon: Icons.document_scanner_outlined,
                   label: context.l10n.updateMarkdown,
                 ),
@@ -1094,36 +1069,6 @@ class _FileDetailScreenState extends State<FileDetailScreen>
               onPressed: _openExternally,
               icon: const Icon(Icons.open_in_new),
               label: Text(context.l10n.openExternally),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MenuAction extends StatelessWidget {
-  const _MenuAction({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 20, color: AppTheme.resolve(context, AppTheme.ink)),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: AppTheme.resolve(context, AppTheme.ink),
-                fontWeight: FontWeight.w700,
-              ),
             ),
           ),
         ],

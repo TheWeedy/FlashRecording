@@ -28,6 +28,8 @@ import 'utils/cloud_sync_service.dart';
 import 'utils/notification_service.dart';
 import 'utils/managed_file_cleanup.dart';
 import 'utils/persistence.dart';
+import 'utils/restore_journal.dart';
+import 'utils/app_maintenance.dart';
 import 'widgets/page_fab.dart';
 import 'widgets/responsive_scaffold.dart';
 
@@ -186,6 +188,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   Set<String> _selectedIds = {};
   bool _isSelectionMode = false;
   bool _isLoading = true;
+  Object? _startupError;
   bool _isRefreshingCurrentPage = false;
   bool _isResyncingPageAfterResize = false;
   Size? _lastViewSize;
@@ -219,13 +222,12 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => _openWidgetAction());
     }
-    _listenForSharedContent();
-    _startForegroundSync();
   }
 
   void _startForegroundSync() {
     _foregroundSyncTimer?.cancel();
-    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+    if (_isLoading ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
     _foregroundSyncTimer = Timer.periodic(_foregroundSyncInterval, (_) {
@@ -254,7 +256,9 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foregroundSyncTimer?.cancel();
     _navigationTimer?.cancel();
-    if (state == AppLifecycleState.resumed) {
+    if (!_isLoading &&
+        !AppMaintenance.isLocked &&
+        state == AppLifecycleState.resumed) {
       _startForegroundSync();
       if (Platform.isMacOS) unawaited(PlanReminders.refreshMac());
       if (Platform.isAndroid) unawaited(_kickNativeOcr());
@@ -294,8 +298,17 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
+    if (_startupError != null) setState(() => _startupError = null);
+    try {
+      await _loadEvents();
+    } catch (error) {
+      if (mounted) setState(() => _startupError = error);
+      return;
+    }
+    if (!mounted) return;
+    _listenForSharedContent();
+    _startForegroundSync();
     unawaited(ManagedFileCleanup.drain().catchError((_) {}));
-    await _loadEvents();
     if (Platform.isMacOS) {
       unawaited(MatrixWidgetBridge.refresh());
       unawaited(PlanReminders.refreshMac());
@@ -314,6 +327,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshCurrentPage({bool force = true}) async {
+    if (_isLoading || AppMaintenance.isLocked) return;
     if (_isRefreshingCurrentPage) {
       _refreshQueued = true;
       return;
@@ -574,11 +588,48 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final error = _startupError;
+    if (error != null) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    error is RestoreRecoveryException
+                        ? l10n.ui(
+                            '恢复中断，已保留恢复文件。请勿卸载或清除数据。',
+                            'Restore interrupted. Recovery files were kept. Do not uninstall or clear app data.',
+                            '復元が中断されました。復元用ファイルを保持しています。アプリやデータを削除しないでください。',
+                          )
+                        : l10n.ui(
+                            '打开本地数据失败',
+                            'Could not open local data',
+                            'ローカルデータを開けませんでした',
+                          ),
+                  ),
+                  const SizedBox(height: 12),
+                  SelectableText(error.toString()),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: _bootstrap,
+                    child: Text(l10n.ui('重试', 'Retry', '再試行')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     if (_isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    final l10n = context.l10n;
     _syncPageAfterSizeChange(MediaQuery.sizeOf(context));
     final screens = [
       EventListScreen(
